@@ -1,0 +1,9 @@
+{
+  "id": "icif",
+  "name": "ICIF",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.10",
+  "description": "Create and store memories in an Obsidian vault.",
+  "author": "",
+  "isDesktopOnly": true
+}

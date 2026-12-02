@@ -1,0 +1,28 @@
+/* Minimal layout only; aesthetics come later. */
+
+.icif-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.icif-chip {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--background-modifier-hover);
+}
+
+.icif-chip-remove {
+  margin-left: 4px;
+  cursor: pointer;
+}
+
+.icif-notes {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.icif-notes textarea {
+  width: 100%;
+}
