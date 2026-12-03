@@ -3,18 +3,17 @@ import { MemoryModal } from "./modal";
 import { MemoryStore } from "./store";
 import { MemoryLaneView, MEMORY_LANE_VIEW } from "./view";
 
-export default class IcifPlugin extends Plugin {
+export default class InCaseIForgetPlugin extends Plugin {
   store!: MemoryStore;
 
   async onload(): Promise<void> {
     this.store = new MemoryStore(this.app);
     this.registerView(MEMORY_LANE_VIEW, (leaf) => new MemoryLaneView(leaf, this.store));
 
-    // Both controls lead to the same new, styled workspace.
-    this.addRibbonIcon("book-open", "Open memory lane", () => { void this.openMemoryLane(); });
+    this.addRibbonIcon("book-heart", "in case i forget", () => { void this.openMemoryLane(); });
     this.addCommand({
       id: "open-memory-lane",
-      name: "Open memory lane",
+      name: "Open in case i forget",
       callback: () => { void this.openMemoryLane(); },
     });
     this.addCommand({
@@ -22,13 +21,12 @@ export default class IcifPlugin extends Plugin {
       name: "New memory",
       callback: () => { void this.openNewMemory(); },
     });
-    // Keep the earlier form available for teammates relying on it.
+    // Older creation UI remains available to teammates as a fallback.
     this.addCommand({
       id: "new-memory-classic",
       name: "New memory (classic form)",
       callback: () => this.openClassicForm(),
     });
-
     this.app.workspace.onLayoutReady(() => this.store.registerPropertyTypes());
   }
 
@@ -41,18 +39,17 @@ export default class IcifPlugin extends Plugin {
     const leaf = existing ?? this.app.workspace.getLeaf("tab");
     if (!existing) await leaf.setViewState({ type: MEMORY_LANE_VIEW, active: true });
     await this.app.workspace.revealLeaf(leaf);
-    // Deferred leaves can load after revealLeaf: the view is now available.
     return leaf.view as MemoryLaneView;
   }
 
   private async openNewMemory(): Promise<void> {
     const view = await this.openMemoryLane();
-    view.openComposer();
+    view.showCreate();
   }
 
   private openClassicForm(): void {
     new MemoryModal(this.app, this.store, (path) => {
-      this.app.workspace.openLinkText(path, "", false);
+      void this.app.workspace.openLinkText(path, "", false);
     }).open();
   }
 }
