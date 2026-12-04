@@ -111,6 +111,7 @@ export class MemoryModal extends Modal {
     const people = new ListField(this.app, contentEl, "People", this.store.knownValues(PROP.people));
     const places = new ListField(this.app, contentEl, "Places", this.store.knownValues(PROP.places));
     const tags = new ListField(this.app, contentEl, "Tags", this.store.knownValues(PROP.tags));
+    const feelings = new ListField(this.app, contentEl, "Feelings", this.store.knownValues(PROP.feelings));
 
     new Setting(contentEl).setName("Photos").then((s) => {
       const input = s.controlEl.createEl("input", {
@@ -146,6 +147,7 @@ export class MemoryModal extends Modal {
               people: people.values,
               places: places.values,
               tags: tags.values,
+              feelings: feelings.values,
               photos,
               notes,
             });

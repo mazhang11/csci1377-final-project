@@ -13,6 +13,7 @@ export const PROP = {
   people: "icif_people",
   places: "icif_places",
   tags: "icif_tags",
+  feelings: "icif_feelings",
   photos: "icif_photos",
 } as const;
 
@@ -22,6 +23,7 @@ export interface MemoryInput {
   people: string[];
   places: string[];
   tags: string[];
+  feelings: string[];
   photos: File[];
   notes: string;
 }
@@ -44,6 +46,7 @@ export class MemoryStore {
     mtm.setType(PROP.people, "multitext");
     mtm.setType(PROP.places, "multitext");
     mtm.setType(PROP.tags, "multitext");
+    mtm.setType(PROP.feelings, "multitext");
     mtm.setType(PROP.photos, "multitext");
   }
 
@@ -107,6 +110,7 @@ export class MemoryStore {
       fm[PROP.people] = input.people;
       fm[PROP.places] = input.places;
       fm[PROP.tags] = input.tags;
+      fm[PROP.feelings] = input.feelings;
       fm[PROP.photos] = photoNames.map((n) => `[[${n}]]`);
     });
 

@@ -1,11 +1,15 @@
-import { ItemView, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
-import { MemoryStore, PROP } from "./store";
+import { ItemView, Notice, TAbstractFile, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { DB, MemoryStore, PROP } from "./store";
 import { append, attachAutocomplete, button, field, node } from "./ui/components";
 
 /** The UI is kept separate from the existing memory storage format. */
 export const MEMORY_LANE_VIEW = "icif-memory-lane";
 
-type FilterKey = "keyword" | "from" | "to" | "people" | "places" | "tags";
+type FilterKey = "keyword" | "from" | "to" | "people" | "places" | "tags" | "feelings";
+type ListKey = "people" | "places" | "tags" | "feelings";
+const LIST_PROP: Record<ListKey, string> = {
+  people: PROP.people, places: PROP.places, tags: PROP.tags, feelings: PROP.feelings,
+};
 type Filters = Record<FilterKey, string>;
 interface MemoryResult {
   file: TFile;
@@ -14,11 +18,12 @@ interface MemoryResult {
   people: string[];
   places: string[];
   tags: string[];
+  feelings: string[];
   notes: string;
   photo?: TFile;
 }
 
-const blankFilters = (): Filters => ({ keyword: "", from: "", to: "", people: "", places: "", tags: "" });
+const blankFilters = (): Filters => ({ keyword: "", from: "", to: "", people: "", places: "", tags: "", feelings: "" });
 const splitValues = (value: string): string[] => value.split(",").map((item) => item.trim()).filter(Boolean);
 const normalize = (value: string): string => value.toLocaleLowerCase().trim();
 const listFromFrontmatter = (value: unknown): string[] =>
@@ -72,6 +77,7 @@ export class MemoryLaneView extends ItemView {
   private paused = false;
   private scrollPosition = 0;
   private writing = false;
+  private refreshTimer = 0;
 
   constructor(leaf: WorkspaceLeaf, private store: MemoryStore) { super(leaf); }
 
@@ -89,21 +95,28 @@ export class MemoryLaneView extends ItemView {
     append(this.root, this.createScreen, this.searchScreen);
     content.appendChild(this.root);
 
-    this.registerEvent(this.app.vault.on("create", () => this.refreshIfSearching()));
-    this.registerEvent(this.app.vault.on("delete", () => this.refreshIfSearching()));
-    this.registerEvent(this.app.vault.on("modify", () => this.refreshIfSearching()));
-    this.registerEvent(this.app.metadataCache.on("changed", () => this.refreshIfSearching()));
+    const onChange = (file: TAbstractFile): void => {
+      if (file.path.startsWith(`${DB}/`)) this.refreshIfSearching();
+    };
+    this.registerEvent(this.app.vault.on("create", onChange));
+    this.registerEvent(this.app.vault.on("delete", onChange));
+    this.registerEvent(this.app.vault.on("rename", onChange));
+    this.registerEvent(this.app.metadataCache.on("changed", onChange));
   }
 
   async onClose(): Promise<void> {
     this.stopCarousel();
+    window.clearTimeout(this.refreshTimer);
     ++this.searchVersion;
     this.root?.remove();
     this.root = undefined;
   }
 
+  /** Debounced: one save fires several vault/metadata events in a row. */
   private refreshIfSearching(): void {
-    if (!this.searchScreen?.hidden) void this.renderResults();
+    if (this.searchScreen?.hidden) return;
+    window.clearTimeout(this.refreshTimer);
+    this.refreshTimer = window.setTimeout(() => void this.renderResults(), 300);
   }
 
   /** Default landing page: no modal, no extra copy, just the memory editor. */
@@ -124,6 +137,7 @@ export class MemoryLaneView extends ItemView {
     const places = field("places", { placeholder: "where were you?" });
     const people = field("people", { placeholder: "names, separated by commas" });
     const tags = field("tags", { placeholder: "labels, separated by commas" });
+    const feelings = field("feelings", { placeholder: "how did it feel?" });
     const notes = field("notes", { type: "textarea", rows: 3, placeholder: "tell the story..." });
     const photos = node("label", "ml-field ml-file-field");
     const fileLabel = node("span", "ml-field__label", "photos");
@@ -135,8 +149,9 @@ export class MemoryLaneView extends ItemView {
 
     title.root.classList.add("ml-form-full");
     notes.root.classList.add("ml-form-full");
+    tags.root.classList.add("ml-form-full");
     photos.classList.add("ml-form-full");
-    append(form, title.root, date.root, places.root, people.root, tags.root, photos, notes.root);
+    append(form, title.root, date.root, places.root, people.root, feelings.root, tags.root, photos, notes.root);
     const actions = node("div", "ml-create-actions ml-form-full");
     const save = button("save memory", "primary");
     save.type = "submit";
@@ -148,6 +163,7 @@ export class MemoryLaneView extends ItemView {
     attachAutocomplete(people.input as HTMLInputElement, () => this.store.knownValues(PROP.people), true);
     attachAutocomplete(places.input as HTMLInputElement, () => this.store.knownValues(PROP.places), true);
     attachAutocomplete(tags.input as HTMLInputElement, () => this.store.knownValues(PROP.tags), true);
+    attachAutocomplete(feelings.input as HTMLInputElement, () => this.store.knownValues(PROP.feelings), true);
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -166,6 +182,7 @@ export class MemoryLaneView extends ItemView {
           people: splitValues(people.input.value),
           places: splitValues(places.input.value),
           tags: splitValues(tags.input.value),
+          feelings: splitValues(feelings.input.value),
           photos: Array.from(photoInput.files ?? []),
           notes: notes.input.value,
         });
@@ -205,6 +222,7 @@ export class MemoryLaneView extends ItemView {
       ["to", "to", "", "date"],
       ["people", "people", "who was there?", "text"],
       ["places", "places", "where were you?", "text"],
+      ["feelings", "feelings", "how did it feel?", "text"],
       ["tags", "tags", "any labels?", "text"],
     ];
     const dateRow = node("div", "ml-search-date-row");
@@ -219,25 +237,10 @@ export class MemoryLaneView extends ItemView {
       if (key === "keyword") {
         attachAutocomplete(input, () => [...this.cached.map((m) => m.title),
           ...this.store.knownValues(PROP.people), ...this.store.knownValues(PROP.places),
-          ...this.store.knownValues(PROP.tags)]);
-      } else if (key === "people" || key === "places" || key === "tags") {
-        const prop = key === "people" ? PROP.people : key === "places" ? PROP.places : PROP.tags;
+          ...this.store.knownValues(PROP.tags), ...this.store.knownValues(PROP.feelings)]);
+      } else if (key in LIST_PROP) {
+        const prop = LIST_PROP[key as ListKey];
         attachAutocomplete(input, () => this.store.knownValues(prop), true);
-      } else if (key === "from" || key === "to") {
-        // Native date pickers are preserved; browsers that support date datalists
-        // also offer existing dates without obscuring the calendar icon.
-        const list = node("datalist", "");
-        list.id = `ml-${key}-dates`;
-        control.root.appendChild(list);
-        input.setAttribute("list", list.id);
-        input.addEventListener("focus", () => {
-          list.replaceChildren();
-          for (const value of [...new Set(this.cached.map((m) => m.date).filter(Boolean))].slice(0, 25)) {
-            const option = node("option", "");
-            option.value = value;
-            list.appendChild(option);
-          }
-        });
       }
     }
     const actions = node("div", "ml-search-actions");
@@ -309,6 +312,7 @@ export class MemoryLaneView extends ItemView {
       people: listFromFrontmatter(fm[PROP.people]),
       places: listFromFrontmatter(fm[PROP.places]),
       tags: listFromFrontmatter(fm[PROP.tags]),
+      feelings: listFromFrontmatter(fm[PROP.feelings]),
       notes: notesOnly(raw),
       photo,
     };
@@ -318,14 +322,14 @@ export class MemoryLaneView extends ItemView {
     const f = this.filters;
     if (f.from && (!memory.date || memory.date < f.from)) return false;
     if (f.to && (!memory.date || memory.date > f.to)) return false;
-    for (const key of ["people", "places", "tags"] as const) {
+    for (const key of Object.keys(LIST_PROP) as ListKey[]) {
       const hay = memory[key].map(normalize);
       for (const term of splitValues(f[key]).map(normalize)) {
         if (!hay.some((entry) => entry.includes(term))) return false;
       }
     }
     const haystack = normalize([memory.title, memory.date, memory.notes,
-      ...memory.people, ...memory.places, ...memory.tags].join(" "));
+      ...memory.people, ...memory.places, ...memory.tags, ...memory.feelings].join(" "));
     return normalize(f.keyword).split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
   }
 
@@ -350,23 +354,20 @@ export class MemoryLaneView extends ItemView {
           : "your memories will appear here once you've saved one."));
         return;
       }
-      if (!this.searchSubmitted && sorted.length >= 2) {
-        // Two copies of the same chronological sequence allow a seamless loop.
-        const first = this.makeMemoryStack(sorted);
-        const track = node("div", "ml-loop-track");
-        track.appendChild(first);
-        this.resultsWindow.appendChild(track);
-        // Enough repetitions are needed even when only two small cards exist:
-        // the scrollable area must extend a full first-group height past the viewport.
-        const cycle = first.offsetHeight;
+      const first = this.makeMemoryStack(sorted);
+      const track = node("div", "ml-loop-track");
+      track.appendChild(first);
+      this.resultsWindow.appendChild(track);
+      // Loop only when one copy of the list overflows the window. Otherwise the
+      // extra copies needed for a seamless loop would be visible as duplicates.
+      const cycle = first.offsetHeight;
+      if (!this.searchSubmitted && cycle > this.resultsWindow.clientHeight) {
         let copies = 1;
         while (copies < 12 && (copies < 2 || track.scrollHeight < cycle + this.resultsWindow.clientHeight)) {
           track.appendChild(this.makeMemoryStack(sorted, true));
           copies++;
         }
         this.startCarousel();
-      } else {
-        this.resultsWindow.appendChild(this.makeMemoryStack(sorted));
       }
     } catch (error) {
       if (version !== this.searchVersion || !this.resultsWindow) return;
@@ -386,9 +387,12 @@ export class MemoryLaneView extends ItemView {
     return stack;
   }
 
-  private makeMemoryCard(record: MemoryResult): HTMLButtonElement {
-    const card = node("button", "ml-memory-card");
-    card.type = "button";
+  private makeMemoryCard(record: MemoryResult): HTMLDivElement {
+    // Not a <button>: Obsidian styles every button with a fixed height,
+    // nowrap text and centered flex, which collapses the card layout.
+    const card = node("div", "ml-memory-card");
+    card.tabIndex = 0;
+    card.setAttribute("role", "button");
     card.setAttribute("aria-label", `Open memory ${record.title}`);
     if (record.photo) {
       const image = node("img", "ml-memory-image");
@@ -404,10 +408,15 @@ export class MemoryLaneView extends ItemView {
     if (record.notes) body.appendChild(node("p", "ml-memory-notes", record.notes.slice(0, 280)));
     const chips = node("div", "ml-memory-chips");
     for (const person of record.people) chips.appendChild(node("span", "ml-chip ml-chip--person", person));
+    for (const feeling of record.feelings) chips.appendChild(node("span", "ml-chip ml-chip--feeling", feeling));
     for (const tag of record.tags) chips.appendChild(node("span", "ml-chip ml-chip--tag", `#${tag.replace(/^#/, "")}`));
     if (chips.childElementCount) body.appendChild(chips);
     card.appendChild(body);
-    card.addEventListener("click", () => { void this.app.workspace.openLinkText(record.file.path, "", false); });
+    const open = (): void => { void this.app.workspace.openLinkText(record.file.path, "", false); };
+    card.addEventListener("click", open);
+    card.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
+    });
     return card;
   }
 
