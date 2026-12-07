@@ -28,6 +28,45 @@ export interface MemoryInput {
   notes: string;
 }
 
+/** A memory as read back from the vault. */
+export interface Memory {
+  file: TFile;
+  title: string;
+  date: string;
+  people: string[];
+  places: string[];
+  tags: string[];
+  feelings: string[];
+  photos: TFile[];
+  /** Markdown under the "# Notes" heading, newlines intact. */
+  notes: string;
+}
+
+/** Changes to an existing memory: new photos to add, and which existing photos to keep. */
+export interface MemoryUpdate extends Omit<MemoryInput, "photos"> {
+  newPhotos: File[];
+  keptPhotos: TFile[];
+}
+
+const FRONTMATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+
+/** The note body without its frontmatter and the leading "# Notes" heading. */
+export function notesBody(markdown: string): string {
+  return markdown
+    .replace(FRONTMATTER, "")
+    .replace(/^\s*#{1,6}\s+Notes[ \t]*(?:\r?\n|$)/i, "")
+    .trim();
+}
+
+const asList = (value: unknown): string[] =>
+  (Array.isArray(value) ? value : value == null ? [] : [value])
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim())
+    .filter(Boolean);
+
+const linkTarget = (link: string): string =>
+  link.replace(/^!?\[\[/, "").replace(/\]\]$/, "").split("|")[0].trim();
+
 export class MemoryStore {
   constructor(private app: App) {}
 
@@ -88,17 +127,7 @@ export class MemoryStore {
     const dir = `${DB}/${id}`;
     await this.app.vault.createFolder(dir);
 
-    // Photos are renamed <id>-<n>.<ext>; the ID prefix keeps names unique
-    // vault-wide, so [[wikilinks]] to them always resolve to the right file.
-    const photoNames: string[] = [];
-    for (let i = 0; i < input.photos.length; i++) {
-      const file = input.photos[i];
-      const dot = file.name.lastIndexOf(".");
-      const ext = dot > 0 ? file.name.slice(dot + 1).toLowerCase() : "jpg";
-      const name = `${id}-${i + 1}.${ext}`;
-      await this.app.vault.createBinary(`${dir}/${name}`, await file.arrayBuffer());
-      photoNames.push(name);
-    }
+    const photoNames = await this.addPhotos(dir, id, input.photos, 1);
 
     const body = `# Notes\n\n${input.notes.trim()}\n`;
     const note = await this.app.vault.create(`${dir}/${id}.md`, body);
@@ -115,6 +144,81 @@ export class MemoryStore {
     });
 
     return note;
+  }
+
+  async read(file: TFile): Promise<Memory> {
+    const fm = (this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}) as Record<string, unknown>;
+    const photos: TFile[] = [];
+    for (const link of asList(fm[PROP.photos])) {
+      const target = this.app.metadataCache.getFirstLinkpathDest(linkTarget(link), file.path);
+      if (target) photos.push(target);
+    }
+    return {
+      file,
+      title: typeof fm[PROP.title] === "string" ? (fm[PROP.title] as string) : file.basename,
+      date: typeof fm[PROP.date] === "string" ? (fm[PROP.date] as string) : "",
+      people: asList(fm[PROP.people]),
+      places: asList(fm[PROP.places]),
+      tags: asList(fm[PROP.tags]),
+      feelings: asList(fm[PROP.feelings]),
+      photos,
+      notes: notesBody(await this.app.vault.cachedRead(file)),
+    };
+  }
+
+  /**
+   * Rewrite a memory: fields, notes and photos. Photos not in keptPhotos are
+   * moved to the trash (per the user's "deleted files" setting); new photos
+   * continue the folder's numbering so existing names never change.
+   */
+  async update(file: TFile, input: MemoryUpdate): Promise<void> {
+    const current = await this.read(file);
+    const dir = file.parent?.path ?? DB;
+    const id = file.basename;
+
+    let highest = 0;
+    const indexPattern = new RegExp(`^${id}-(\\d+)\\.`);
+    for (const child of file.parent?.children ?? []) {
+      const match = indexPattern.exec(child.name);
+      if (match) highest = Math.max(highest, parseInt(match[1], 10));
+    }
+    const added = await this.addPhotos(dir, id, input.newPhotos, highest + 1);
+
+    await this.app.vault.process(file, (data) => {
+      const frontmatter = FRONTMATTER.exec(data)?.[0] ?? "";
+      return `${frontmatter}# Notes\n\n${input.notes.trim()}\n`;
+    });
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm[PROP.title] = input.title.trim();
+      fm[PROP.date] = input.date;
+      fm[PROP.people] = input.people;
+      fm[PROP.places] = input.places;
+      fm[PROP.tags] = input.tags;
+      fm[PROP.feelings] = input.feelings;
+      fm[PROP.photos] = [...input.keptPhotos.map((p) => p.name), ...added].map((n) => `[[${n}]]`);
+    });
+
+    for (const photo of current.photos) {
+      if (!input.keptPhotos.includes(photo)) await this.app.fileManager.trashFile(photo);
+    }
+  }
+
+  /**
+   * Copy picked files into a memory folder as <id>-<n>.<ext>, starting at n = start.
+   * The ID prefix keeps names unique vault-wide, so [[wikilinks]] to them
+   * always resolve to the right file.
+   */
+  private async addPhotos(dir: string, id: string, files: File[], start: number): Promise<string[]> {
+    const names: string[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const dot = file.name.lastIndexOf(".");
+      const ext = dot > 0 ? file.name.slice(dot + 1).toLowerCase() : "jpg";
+      const name = `${id}-${start + i}.${ext}`;
+      await this.app.vault.createBinary(`${dir}/${name}`, await file.arrayBuffer());
+      names.push(name);
+    }
+    return names;
   }
 
   private async ensureFolder(path: string): Promise<void> {

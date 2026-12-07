@@ -1,3 +1,5 @@
+import { setIcon } from "obsidian";
+
 /**
  * Small, reusable Obsidian-independent UI primitives.
  * The view is plain TypeScript/DOM to avoid a React dependency or asset loader.
@@ -148,4 +150,18 @@ export function attachAutocomplete(
     }
   });
   input.addEventListener("blur", () => window.setTimeout(hide, 130));
+}
+
+/**
+ * Icon-only button. Its name for screen readers is visually hidden text, not
+ * title/aria-label: Obsidian shows a black tooltip for any element with an
+ * aria-label.
+ */
+export function iconButton(icon: string, label: string, action: () => void): HTMLButtonElement {
+  const element = node("button", "ml-icon-button");
+  element.type = "button";
+  setIcon(element, icon);
+  element.appendChild(node("span", "ml-sr-only", label));
+  element.addEventListener("click", action);
+  return element;
 }

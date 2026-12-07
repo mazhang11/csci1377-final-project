@@ -1,6 +1,9 @@
-import { ItemView, Notice, TAbstractFile, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { ItemView, Notice, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
 import { DB, MemoryStore, PROP } from "./store";
-import { append, attachAutocomplete, button, field, node } from "./ui/components";
+import { append, iconButton, node } from "./ui/components";
+import { FilterField, FilterForm, buildFilterForm } from "./ui/filterForm";
+import { PLACEHOLDER_SCRAPBOOKS, newScrapbookCard, scrapbookCard } from "./ui/scrapbooks";
+import { buildMemoryForm, splitValues } from "./ui/memoryForm";
 
 /** The UI is kept separate from the existing memory storage format. */
 export const MEMORY_LANE_VIEW = "icif-memory-lane";
@@ -24,26 +27,10 @@ interface MemoryResult {
 }
 
 const blankFilters = (): Filters => ({ keyword: "", from: "", to: "", people: "", places: "", tags: "", feelings: "" });
-const splitValues = (value: string): string[] => value.split(",").map((item) => item.trim()).filter(Boolean);
 const normalize = (value: string): string => value.toLocaleLowerCase().trim();
-const listFromFrontmatter = (value: unknown): string[] =>
-  (Array.isArray(value) ? value : value == null ? [] : [value])
-    .filter((entry): entry is string => typeof entry === "string")
-    .map((entry) => entry.trim()).filter(Boolean);
-
-function today(): string {
-  const date = new Date();
-  const pad = (number: number): string => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-/** Cached vault reads include YAML frontmatter. Show *only* the user's note body. */
-export function notesOnly(markdown: string): string {
-  const body = markdown
-    .replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\s*(?:\r?\n|$)/, "")
-    .replace(/^\s*#{1,6}\s+Notes\s*\r?\n?/i, "")
-    .trim();
-  return body
+/** Flatten a memory's notes into a one-paragraph excerpt for the cards. */
+export function notesExcerpt(notes: string): string {
+  return notes
     .replace(/!\[\[([^\]]+)\]\]/g, "") // don't render image embed syntax in an excerpt
     .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
     .replace(/\[\[([^\]]+)\]\]/g, "$1")
@@ -51,24 +38,18 @@ export function notesOnly(markdown: string): string {
     .trim();
 }
 
-function iconButton(icon: string, title: string, action: () => void): HTMLButtonElement {
-  const element = node("button", "ml-icon-button");
-  element.type = "button";
-  element.title = title;
-  element.setAttribute("aria-label", title);
-  setIcon(element, icon);
-  element.addEventListener("click", action);
-  return element;
-}
+let headingIds = 0;
 
 export class MemoryLaneView extends ItemView {
   private root?: HTMLDivElement;
   private createScreen?: HTMLElement;
   private searchScreen?: HTMLElement;
   private resultsWindow?: HTMLDivElement;
-  private titleInput?: HTMLInputElement;
+  private focusTitle?: () => void;
   private filters = blankFilters();
-  private controls = {} as Record<FilterKey, HTMLInputElement>;
+  private memoryFilters?: FilterForm;
+  private scrapbookFilters?: FilterForm;
+  private scrapbooksScreen?: HTMLElement;
   private cached: MemoryResult[] = [];
   private searchSubmitted = false;
   private searchVersion = 0;
@@ -76,10 +57,13 @@ export class MemoryLaneView extends ItemView {
   private lastFrame = 0;
   private paused = false;
   private scrollPosition = 0;
-  private writing = false;
   private refreshTimer = 0;
 
-  constructor(leaf: WorkspaceLeaf, private store: MemoryStore) { super(leaf); }
+  constructor(
+    leaf: WorkspaceLeaf,
+    private store: MemoryStore,
+    private openMemory: (file: TFile) => void,
+  ) { super(leaf); }
 
   getViewType(): string { return MEMORY_LANE_VIEW; }
   getDisplayText(): string { return "in case i forget"; }
@@ -91,8 +75,10 @@ export class MemoryLaneView extends ItemView {
     this.root = node("div", "ml-root");
     this.createScreen = this.makeCreateScreen();
     this.searchScreen = this.makeSearchScreen();
+    this.scrapbooksScreen = this.makeScrapbooksScreen();
     this.searchScreen.hidden = true;
-    append(this.root, this.createScreen, this.searchScreen);
+    this.scrapbooksScreen.hidden = true;
+    append(this.root, this.createScreen, this.searchScreen, this.scrapbooksScreen);
     content.appendChild(this.root);
 
     const onChange = (file: TAbstractFile): void => {
@@ -122,83 +108,24 @@ export class MemoryLaneView extends ItemView {
   /** Default landing page: no modal, no extra copy, just the memory editor. */
   private makeCreateScreen(): HTMLElement {
     const screen = node("section", "ml-create-screen");
-    screen.setAttribute("aria-label", "Create a memory");
     const shell = node("div", "ml-create-shell");
     const header = node("header", "ml-create-heading");
     const heading = node("h1", "ml-display", "in case i forget");
+    heading.id = `ml-heading-${++headingIds}`;
+    screen.setAttribute("aria-labelledby", heading.id);
     const book = iconButton("book-open", "Find a memory", () => this.showSearch());
     book.classList.add("ml-book-button");
     append(header, heading, book);
 
-    const form = node("form", "ml-create-form");
-    const title = field("title", { placeholder: "give this memory a name", required: true });
-    this.titleInput = title.input as HTMLInputElement;
-    const date = field("date", { type: "date", value: today(), required: true });
-    const places = field("places", { placeholder: "where were you?" });
-    const people = field("people", { placeholder: "names, separated by commas" });
-    const tags = field("tags", { placeholder: "labels, separated by commas" });
-    const feelings = field("feelings", { placeholder: "how did it feel?" });
-    const notes = field("notes", { type: "textarea", rows: 3, placeholder: "tell the story..." });
-    const photos = node("label", "ml-field ml-file-field");
-    const fileLabel = node("span", "ml-field__label", "photos");
-    const photoInput = node("input", "ml-field__input ml-file-input");
-    photoInput.type = "file";
-    photoInput.accept = "image/*";
-    photoInput.multiple = true;
-    append(photos, fileLabel, photoInput);
-
-    title.root.classList.add("ml-form-full");
-    notes.root.classList.add("ml-form-full");
-    tags.root.classList.add("ml-form-full");
-    photos.classList.add("ml-form-full");
-    append(form, title.root, date.root, places.root, people.root, feelings.root, tags.root, photos, notes.root);
-    const actions = node("div", "ml-create-actions ml-form-full");
-    const save = button("save memory", "primary");
-    save.type = "submit";
-    append(actions, save);
-    form.appendChild(actions);
-
-    // Suggest values already present in the user's vault; new values remain valid.
-    attachAutocomplete(this.titleInput, () => this.store.knownValues(PROP.title));
-    attachAutocomplete(people.input as HTMLInputElement, () => this.store.knownValues(PROP.people), true);
-    attachAutocomplete(places.input as HTMLInputElement, () => this.store.knownValues(PROP.places), true);
-    attachAutocomplete(tags.input as HTMLInputElement, () => this.store.knownValues(PROP.tags), true);
-    attachAutocomplete(feelings.input as HTMLInputElement, () => this.store.knownValues(PROP.feelings), true);
-
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      if (this.writing) return;
-      const name = title.input.value.trim();
-      const day = date.input.value;
-      if (!name) { new Notice("Add a title first."); title.input.focus(); return; }
-      if (!day) { new Notice("Choose a date first."); date.input.focus(); return; }
-      this.writing = true;
-      save.disabled = true;
-      save.textContent = "saving...";
-      try {
-        await this.store.create({
-          title: name,
-          date: day,
-          people: splitValues(people.input.value),
-          places: splitValues(places.input.value),
-          tags: splitValues(tags.input.value),
-          feelings: splitValues(feelings.input.value),
-          photos: Array.from(photoInput.files ?? []),
-          notes: notes.input.value,
-        });
-        form.reset();
-        date.input.value = today();
+    const { form, focus } = buildMemoryForm(this.app, this.store, {
+      submitLabel: "save memory",
+      resetAfterSubmit: true,
+      onSubmit: async (values) => {
+        await this.store.create({ ...values, photos: values.newPhotos });
         new Notice("Memory saved ♡");
-        title.input.focus();
-      } catch (error) {
-        console.error("in case i forget: couldn't save memory", error);
-        new Notice(`Couldn't save memory: ${error instanceof Error ? error.message : String(error)}`);
-      } finally {
-        this.writing = false;
-        save.disabled = false;
-        save.textContent = "save memory";
-      }
+      },
     });
+    this.focusTitle = focus;
 
     append(shell, header, form);
     screen.appendChild(shell);
@@ -207,61 +134,31 @@ export class MemoryLaneView extends ItemView {
 
   private makeSearchScreen(): HTMLElement {
     const screen = node("section", "ml-search-screen");
-    screen.setAttribute("aria-label", "Find a memory");
     const top = node("header", "ml-search-heading");
-    const back = iconButton("arrow-left", "Back to add a memory", () => this.showCreate());
     const headline = node("h1", "ml-display", "let's find a memory");
+    headline.id = `ml-heading-${++headingIds}`;
+    screen.setAttribute("aria-labelledby", headline.id);
     const newMemory = iconButton("plus", "Add a new memory", () => this.showCreate());
-    append(top, back, headline, newMemory);
+    // Empty first column keeps the heading centred now that there's no back button.
+    append(top, node("span"), headline, newMemory);
 
     const layout = node("div", "ml-search-layout");
-    const filters = node("form", "ml-search-form");
-    const definitions: Array<[FilterKey, string, string, "search" | "date" | "text"]> = [
-      ["keyword", "keyword", "a word, a feeling, a title", "search"],
-      ["from", "from", "", "date"],
-      ["to", "to", "", "date"],
-      ["people", "people", "who was there?", "text"],
-      ["places", "places", "where were you?", "text"],
-      ["feelings", "feelings", "how did it feel?", "text"],
-      ["tags", "tags", "any labels?", "text"],
-    ];
-    const dateRow = node("div", "ml-search-date-row");
-    for (const [key, name, placeholder, type] of definitions) {
-      const control = field(name, { placeholder, type, value: this.filters[key] });
-      const input = control.input as HTMLInputElement;
-      this.controls[key] = input;
-      input.addEventListener("input", () => { this.filters[key] = input.value; });
-      if (key === "from" || key === "to") dateRow.appendChild(control.root);
-      else filters.appendChild(control.root);
-      if (key === "keyword") filters.appendChild(dateRow);
-      if (key === "keyword") {
-        attachAutocomplete(input, () => [...this.cached.map((m) => m.title),
-          ...this.store.knownValues(PROP.people), ...this.store.knownValues(PROP.places),
-          ...this.store.knownValues(PROP.tags), ...this.store.knownValues(PROP.feelings)]);
-      } else if (key in LIST_PROP) {
-        const prop = LIST_PROP[key as ListKey];
-        attachAutocomplete(input, () => this.store.knownValues(prop), true);
-      }
-    }
-    const actions = node("div", "ml-search-actions");
-    const find = button("find memories", "primary");
-    find.type = "submit";
-    const reset = button("clear", "quiet", () => {
-      this.filters = blankFilters();
-      for (const key of Object.keys(this.controls) as FilterKey[]) this.controls[key].value = "";
-      this.searchSubmitted = false;
-      void this.renderResults();
+    this.memoryFilters = buildFilterForm(this.filterFields(), {
+      submitLabel: "find memories",
+      onSubmit: (values) => {
+        this.filters = { ...blankFilters(), ...values };
+        this.searchSubmitted = true;
+        void this.renderResults();
+      },
+      onClear: () => {
+        this.filters = blankFilters();
+        this.searchSubmitted = false;
+        void this.renderResults();
+      },
     });
-    append(actions, find, reset);
-    filters.appendChild(actions);
-    filters.addEventListener("submit", (event) => {
-      event.preventDefault();
-      this.searchSubmitted = true;
-      void this.renderResults();
-    });
+    const filters = this.memoryFilters.form;
 
     this.resultsWindow = node("div", "ml-results-window");
-    this.resultsWindow.setAttribute("aria-label", "Your memories, newest first");
     this.resultsWindow.addEventListener("mouseenter", () => { this.paused = true; });
     this.resultsWindow.addEventListener("mouseleave", () => {
       this.scrollPosition = this.resultsWindow?.scrollTop ?? 0;
@@ -274,48 +171,129 @@ export class MemoryLaneView extends ItemView {
     });
     this.resultsWindow.addEventListener("touchstart", () => { this.paused = true; }, { passive: true });
     append(layout, filters, this.resultsWindow);
+    append(screen, top, layout, this.makeScrapbookShelf());
+    return screen;
+  }
+
+  /** The search fields shared by the memory and scrapbook searches. */
+  private filterFields(): FilterField[] {
+    const list = (key: ListKey, label: string, placeholder: string): FilterField =>
+      ({ key, label, placeholder, type: "text", multi: true, suggest: () => this.store.knownValues(LIST_PROP[key]) });
+    return [
+      {
+        key: "keyword", label: "keyword", placeholder: "a word, a feeling, a title", type: "search",
+        suggest: () => [...this.cached.map((m) => m.title),
+          ...this.store.knownValues(PROP.people), ...this.store.knownValues(PROP.places),
+          ...this.store.knownValues(PROP.tags), ...this.store.knownValues(PROP.feelings)],
+      },
+      { key: "from", label: "from", type: "date" },
+      { key: "to", label: "to", type: "date" },
+      list("people", "people", "who was there?"),
+      list("places", "places", "where were you?"),
+      list("feelings", "feelings", "how did it feel?"),
+      list("tags", "tags", "any labels?"),
+    ];
+  }
+
+  // ---- Scrapbooks (UI only for now) ----------------------------------------
+
+  /** Placeholder action until scrapbooks exist. */
+  private scrapbooksComingSoon(): void {
+    new Notice("Scrapbooks are coming soon.");
+  }
+
+  /** Bottom row of the search page: new + scrapbooks, with a fixed "see all" button. */
+  private makeScrapbookShelf(): HTMLElement {
+    const shelf = node("section", "ml-shelf");
+    const label = node("h2", "ml-shelf__label", "scrapbooks");
+    const row = node("div", "ml-shelf__row");
+    const scroller = node("div", "ml-shelf__scroller");
+    scroller.appendChild(newScrapbookCard(() => this.scrapbooksComingSoon()));
+    for (const scrapbook of PLACEHOLDER_SCRAPBOOKS) {
+      scroller.appendChild(scrapbookCard(scrapbook, () => this.scrapbooksComingSoon()));
+    }
+    // Outside the scroller, so it stays put while the row scrolls.
+    const seeAll = iconButton("layout-grid", "See all scrapbooks", () => this.showScrapbooks());
+    seeAll.classList.add("ml-shelf__all");
+    seeAll.appendChild(node("span", "ml-shelf__all-text", "all"));
+    append(row, scroller, seeAll);
+    append(shelf, label, row);
+    return shelf;
+  }
+
+  /** Full-page scrapbook browser: same filters as memories, plus a memories field. */
+  private makeScrapbooksScreen(): HTMLElement {
+    const screen = node("section", "ml-search-screen ml-scrapbooks-screen");
+    const top = node("header", "ml-search-heading");
+    const headline = node("h1", "ml-display", "all scrapbooks");
+    headline.id = `ml-heading-${++headingIds}`;
+    screen.setAttribute("aria-labelledby", headline.id);
+    const back = iconButton("arrow-left", "Back to find a memory", () => this.returnToSearch());
+    append(top, back, headline, node("span"));
+
+    const fields = this.filterFields();
+    fields.splice(1, 0, {
+      key: "memories", label: "memories", placeholder: "which memories are in it?", type: "text",
+      multi: true, suggest: () => this.store.knownValues(PROP.title),
+    });
+    this.scrapbookFilters = buildFilterForm(fields, {
+      submitLabel: "find scrapbooks",
+      onSubmit: () => this.scrapbooksComingSoon(),
+      onClear: () => {},
+    });
+
+    const grid = node("div", "ml-scrapbook-grid");
+    grid.appendChild(newScrapbookCard(() => this.scrapbooksComingSoon()));
+    for (const scrapbook of PLACEHOLDER_SCRAPBOOKS) {
+      grid.appendChild(scrapbookCard(scrapbook, () => this.scrapbooksComingSoon()));
+    }
+    const results = node("div", "ml-results-window");
+    results.appendChild(grid);
+
+    const layout = node("div", "ml-search-layout");
+    append(layout, this.scrapbookFilters.form, results);
     append(screen, top, layout);
     return screen;
+  }
+
+  private showScreen(screen: HTMLElement | undefined): void {
+    for (const s of [this.createScreen, this.searchScreen, this.scrapbooksScreen]) {
+      if (s) s.hidden = s !== screen;
+    }
+  }
+
+  showScrapbooks(): void {
+    this.stopCarousel();
+    this.showScreen(this.scrapbooksScreen);
   }
 
   /** Called by the plugin's New memory command, no modal overlays required. */
   showCreate(): void {
     this.stopCarousel();
-    if (this.createScreen) this.createScreen.hidden = false;
-    if (this.searchScreen) this.searchScreen.hidden = true;
-    this.titleInput?.focus();
+    this.showScreen(this.createScreen);
+    this.focusTitle?.();
+  }
+
+  /** Show the search page, keeping any filters and results already on it. */
+  returnToSearch(): void {
+    if (!this.searchScreen?.hidden) return;
+    if (this.createScreen?.hidden === false) { this.showSearch(); return; }
+    // Coming back from another search-side page (e.g. all scrapbooks): keep filters.
+    this.showScreen(this.searchScreen);
+    void this.renderResults();
   }
 
   showSearch(): void {
-    if (this.createScreen) this.createScreen.hidden = true;
-    if (this.searchScreen) this.searchScreen.hidden = false;
+    this.showScreen(this.searchScreen);
     this.searchSubmitted = false;
     this.filters = blankFilters();
-    for (const key of Object.keys(this.controls) as FilterKey[]) this.controls[key].value = "";
+    this.memoryFilters?.clear();
     void this.renderResults();
   }
 
   private async readMemory(file: TFile): Promise<MemoryResult> {
-    const fm = (this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}) as Record<string, unknown>;
-    const raw = await this.app.vault.cachedRead(file);
-    let photo: TFile | undefined;
-    for (const link of listFromFrontmatter(fm[PROP.photos])) {
-      const name = link.replace(/^!?\[\[/, "").replace(/\]\]$/, "").split("|")[0];
-      const path = `${file.parent?.path ?? ""}/${name}`;
-      const candidate = this.app.vault.getAbstractFileByPath(path);
-      if (candidate instanceof TFile) { photo = candidate; break; }
-    }
-    return {
-      file,
-      title: typeof fm[PROP.title] === "string" ? fm[PROP.title] as string : file.basename,
-      date: typeof fm[PROP.date] === "string" ? fm[PROP.date] as string : "",
-      people: listFromFrontmatter(fm[PROP.people]),
-      places: listFromFrontmatter(fm[PROP.places]),
-      tags: listFromFrontmatter(fm[PROP.tags]),
-      feelings: listFromFrontmatter(fm[PROP.feelings]),
-      notes: notesOnly(raw),
-      photo,
-    };
+    const memory = await this.store.read(file);
+    return { ...memory, notes: notesExcerpt(memory.notes), photo: memory.photos[0] };
   }
 
   private passes(memory: MemoryResult): boolean {
@@ -393,7 +371,6 @@ export class MemoryLaneView extends ItemView {
     const card = node("div", "ml-memory-card");
     card.tabIndex = 0;
     card.setAttribute("role", "button");
-    card.setAttribute("aria-label", `Open memory ${record.title}`);
     if (record.photo) {
       const image = node("img", "ml-memory-image");
       image.src = this.app.vault.getResourcePath(record.photo);
@@ -404,15 +381,15 @@ export class MemoryLaneView extends ItemView {
     const body = node("div", "ml-memory-body");
     body.appendChild(node("span", "ml-memory-date", record.date || "undated"));
     body.appendChild(node("h3", "ml-memory-title", record.title));
-    // Only the actual notes appear in the small text: no YAML or other metadata.
     if (record.notes) body.appendChild(node("p", "ml-memory-notes", record.notes.slice(0, 280)));
     const chips = node("div", "ml-memory-chips");
     for (const person of record.people) chips.appendChild(node("span", "ml-chip ml-chip--person", person));
+    for (const place of record.places) chips.appendChild(node("span", "ml-chip ml-chip--place", place));
     for (const feeling of record.feelings) chips.appendChild(node("span", "ml-chip ml-chip--feeling", feeling));
     for (const tag of record.tags) chips.appendChild(node("span", "ml-chip ml-chip--tag", `#${tag.replace(/^#/, "")}`));
     if (chips.childElementCount) body.appendChild(chips);
     card.appendChild(body);
-    const open = (): void => { void this.app.workspace.openLinkText(record.file.path, "", false); };
+    const open = (): void => this.openMemory(record.file);
     card.addEventListener("click", open);
     card.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }

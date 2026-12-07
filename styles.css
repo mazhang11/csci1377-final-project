@@ -147,7 +147,7 @@
 .ml-memory-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .ml-chip { display: inline-block; font: normal 10px/1.2 var(--ml-serif); padding: 4px 7px; background: #edf3f3; border-radius: 12px; color: #5f8297; }
 .ml-chip--tag { background: #e7eff9; color: #4e88b2; }
-.ml-chip--feeling { background: #f6ece4; color: #9a6f55; font-style: italic; }
+.ml-chip--feeling { background: #f6ece4; color: #9a6f55; }
 .ml-memory-card:not(:has(.ml-memory-image)) { grid-template-columns: 1fr; }
 @media (max-height: 600px) {
   .ml-create-screen { align-items: flex-start; }
@@ -183,3 +183,96 @@
 .icif-chip-remove { cursor: pointer; color: var(--text-muted); }
 .icif-notes { display: block; }
 .icif-notes .setting-item-control, .icif-notes textarea { width: 100%; }
+
+/* Visually hidden, still read by screen readers. Used instead of aria-label,
+   which makes Obsidian show its black hover tooltip. */
+.ml-sr-only {
+  position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.ml-button--outline { color: var(--ml-blue-dark) !important; background: var(--ml-card) !important; border-color: var(--ml-border) !important; }
+.ml-button--outline:hover { background: var(--ml-blue-soft) !important; }
+.ml-chip--place { background: #eaf3ec; color: #4f8467; }
+
+/* Memory page: details on top, photo gallery below. */
+.ml-memory-page { overflow-y: auto; }
+.ml-memory-detail { width: min(900px, 100%); margin: 0 auto; padding: 28px 26px 40px; display: flex; flex-direction: column; gap: 20px; }
+.ml-memory-detail__toolbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: -8px -4px -6px -10px; }
+.ml-memory-detail__header { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; min-width: 0; }
+.ml-memory-detail__header .ml-display { overflow-wrap: anywhere; }
+.ml-edit-button { display: inline-flex !important; align-items: center; gap: 7px; flex-shrink: 0; }
+.ml-edit-button__icon { display: inline-flex; }
+.ml-edit-button__icon svg { width: 15px; height: 15px; }
+.ml-memory-details { display: grid; grid-template-columns: max-content minmax(0, max-content); justify-content: center; gap: 9px 16px; align-items: center; margin: 0; }
+.ml-memory-details dd { margin: 0; }
+.ml-memory-detail__notes { font: normal 14px/1.6 var(--ml-serif); color: #365f7c; text-align: center; max-width: 640px; margin: 0 auto; }
+.ml-memory-detail__notes > :first-child { margin-top: 0; }
+/* Flex instead of an auto-fill grid so a few photos sit centred rather than to the left. */
+.ml-gallery { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; }
+.ml-gallery__item { width: 200px; flex: 0 0 200px; }
+.ml-gallery__item {
+  aspect-ratio: 1; cursor: pointer; border: 6px solid #fff; border-radius: 5px; overflow: hidden;
+  box-shadow: 0 3px 12px rgba(82,128,150,.14); background: var(--ml-blue-soft);
+  transition: transform .15s ease, box-shadow .15s ease;
+}
+.ml-gallery__item:hover { transform: translateY(-2px); box-shadow: 0 7px 18px rgba(82,128,150,.2); }
+.ml-gallery__item:focus-visible { outline: 2px solid var(--ml-blue); outline-offset: 2px; }
+.ml-gallery__item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* Edit mode: existing photos as removable thumbnails. */
+.ml-photo-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.ml-photo-thumb { position: relative; width: 74px; height: 74px; border-radius: 5px; overflow: hidden; border: 3px solid #fff; box-shadow: 0 2px 5px rgba(89,125,140,.16); }
+.ml-photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ml-photo-thumb.is-removed img { opacity: .3; filter: grayscale(1); }
+.ml-photo-thumb__toggle {
+  position: absolute; top: 3px; right: 3px; width: 20px !important; height: 20px !important;
+  min-height: 0; padding: 0 !important; border-radius: 50% !important; font-size: 13px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: rgba(255,255,255,.9) !important; color: var(--ml-blue-dark) !important;
+  border: 0 !important; box-shadow: 0 1px 3px rgba(0,0,0,.2) !important; cursor: pointer;
+}
+.ml-create-actions { gap: 10px; }
+@media (max-width: 460px) {
+  .ml-memory-detail { padding: 18px 14px 30px; }
+  .ml-gallery__item { width: calc(50% - 7px); flex-basis: calc(50% - 7px); }
+}
+
+/* Scrapbooks: shelf on the search page + full-page browser (UI only for now). */
+.ml-shelf { flex-shrink: 0; width: min(1110px, 100%); margin: 0 auto; padding: 4px 26px 18px; }
+.ml-shelf__label { font: bold 12px/1.2 var(--ml-serif); color: var(--ml-blue-dark); margin: 0 0 8px !important; }
+.ml-shelf__row { display: flex; align-items: flex-start; gap: 14px; }
+.ml-shelf__scroller {
+  flex: 1; min-width: 0; display: flex; gap: 14px; overflow-x: auto; padding: 4px 4px 8px;
+  scrollbar-width: thin; scrollbar-color: #b7d2df transparent;
+}
+.ml-shelf__scroller .ml-scrapbook { flex: 0 0 130px; }
+/* Stays fixed at the right end of the row; matches the preview height. */
+.ml-shelf__all {
+  flex-shrink: 0; width: 64px !important; height: 98px !important; margin-top: 4px;
+  flex-direction: column; gap: 4px; border-radius: 9px !important;
+  border: 1px solid var(--ml-border) !important; background: var(--ml-card) !important;
+}
+.ml-shelf__all-text { font: 12px/1 var(--ml-serif); }
+
+.ml-scrapbook { display: flex; flex-direction: column; gap: 7px; cursor: pointer; min-width: 0; }
+.ml-scrapbook__preview {
+  position: relative; aspect-ratio: 4 / 3; overflow: hidden;
+  background: var(--ml-card); border: 1px solid #e1e7e2; border-radius: 9px;
+  box-shadow: 0 3px 12px rgba(82,128,150,.09); transition: transform .15s ease, box-shadow .15s ease;
+}
+.ml-scrapbook:hover .ml-scrapbook__preview { transform: translateY(-2px); box-shadow: 0 7px 18px rgba(82,128,150,.16); }
+.ml-scrapbook:focus-visible { outline: none; }
+.ml-scrapbook:focus-visible .ml-scrapbook__preview { outline: 2px solid var(--ml-blue); outline-offset: 2px; }
+.ml-scrapbook__page { position: absolute; border: 3px solid #fff; border-radius: 2px; box-shadow: 0 2px 5px rgba(89,125,140,.2); }
+.ml-scrapbook__page--1 { left: 9%; top: 13%; width: 44%; height: 58%; transform: rotate(-6deg); }
+.ml-scrapbook__page--2 { right: 9%; top: 9%; width: 40%; height: 52%; transform: rotate(5deg); }
+.ml-scrapbook__page--3 { left: 31%; bottom: 7%; width: 40%; height: 46%; transform: rotate(-1deg); }
+.ml-scrapbook__title { font: 12px/1.25 var(--ml-serif); color: var(--ml-blue-dark); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ml-scrapbook--new .ml-scrapbook__preview {
+  display: flex; align-items: center; justify-content: center;
+  border: 1.5px dashed #b7d2df; background: transparent; box-shadow: none;
+}
+.ml-scrapbook__plus { display: inline-flex; color: var(--ml-blue); }
+.ml-scrapbook__plus svg { width: 26px; height: 26px; }
+.ml-scrapbook-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 22px 18px; padding: 4px 2px 12px; }
+@media (max-height: 600px) { .ml-shelf { padding-bottom: 10px; } .ml-shelf__scroller .ml-scrapbook { flex-basis: 110px; } .ml-shelf__all { height: 83px !important; } }
