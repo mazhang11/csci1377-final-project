@@ -1,6 +1,8 @@
 import { App, Notice, TFile } from "obsidian";
 import { MemoryStore, PROP } from "../store";
 import { append, attachAutocomplete, button, field, node } from "./components";
+import { pickPlace } from "./placePicker";
+import { SongPick, formatTime } from "../music/songs";
 
 /** Shared by the "add a memory" screen and the memory page's edit mode. */
 
@@ -12,6 +14,8 @@ export interface MemoryFormValues {
   tags: string[];
   feelings: string[];
   notes: string;
+  /** null = no song. */
+  song: SongPick | null;
 }
 
 export interface MemoryFormSubmit extends MemoryFormValues {
@@ -83,14 +87,16 @@ export function buildMemoryForm(
     }
     photos.appendChild(strip);
   }
+  const song = songField(store, initial.song ?? null);
+
   const photoInput = node("input", "ml-field__input ml-file-input");
   photoInput.type = "file";
   photoInput.accept = "image/*";
   photoInput.multiple = true;
   photos.appendChild(photoInput);
 
-  for (const full of [title.root, tags.root, photos, notes.root]) full.classList.add("ml-form-full");
-  append(form, title.root, date.root, places.root, people.root, feelings.root, tags.root, photos, notes.root);
+  for (const full of [title.root, tags.root, song.root, photos, notes.root]) full.classList.add("ml-form-full");
+  append(form, title.root, date.root, places.root, people.root, feelings.root, tags.root, song.root, photos, notes.root);
 
   const actions = node("div", "ml-create-actions ml-form-full");
   const save = button(options.submitLabel, "primary");
@@ -102,7 +108,8 @@ export function buildMemoryForm(
   // Suggest values already present in the user's memories; new values remain valid.
   attachAutocomplete(title.input as HTMLInputElement, () => store.knownValues(PROP.title));
   attachAutocomplete(people.input as HTMLInputElement, () => store.knownValues(PROP.people), true);
-  attachAutocomplete(places.input as HTMLInputElement, () => store.knownValues(PROP.places), true);
+  attachAutocomplete(places.input as HTMLInputElement,
+    () => [...new Set([...store.knownValues(PROP.places), ...store.places.labels()])], true);
   attachAutocomplete(tags.input as HTMLInputElement, () => store.knownValues(PROP.tags), true);
   attachAutocomplete(feelings.input as HTMLInputElement, () => store.knownValues(PROP.feelings), true);
 
@@ -118,6 +125,7 @@ export function buildMemoryForm(
     save.disabled = true;
     save.textContent = "saving...";
     try {
+      await locateNewPlaces(app, store, splitValues(places.input.value));
       await options.onSubmit({
         title: name,
         date: day,
@@ -126,12 +134,14 @@ export function buildMemoryForm(
         tags: splitValues(tags.input.value),
         feelings: splitValues(feelings.input.value),
         notes: notes.input.value,
+        song: song.value(),
         newPhotos: Array.from(photoInput.files ?? []),
         keptPhotos: (options.existingPhotos ?? []).filter((f) => kept.has(f)),
       });
       if (options.resetAfterSubmit) {
         form.reset();
         date.input.value = today();
+        song.reset();
         title.input.focus();
       }
     } catch (error) {
@@ -145,4 +155,109 @@ export function buildMemoryForm(
   });
 
   return { form, focus: () => title.input.focus() };
+}
+
+/**
+ * For each place label no memory has used before and that has no location
+ * yet, ask where it is. Skipping is fine: it then shows in the map's
+ * "not on the map yet" list.
+ */
+async function locateNewPlaces(app: App, store: MemoryStore, labels: string[]): Promise<void> {
+  await store.places.ready();
+  const used = new Set(store.knownValues(PROP.places).map((v) => v.toLocaleLowerCase()));
+  const fresh = labels.filter((label) => !used.has(label.toLocaleLowerCase()) && !store.places.get(label));
+  for (const label of fresh) {
+    // Start the map near a place already set; most memories are near home.
+    const all = store.places.all();
+    const place = await pickPlace(app, label, { near: all[all.length - 1]?.place });
+    if (place) await store.places.set(label, place);
+  }
+}
+
+/**
+ * The song field: type a song, press enter (or "find"), and pick one of
+ * YouTube's top five results. The pick shows as a chip that can be removed.
+ */
+function songField(store: MemoryStore, initial: SongPick | null): {
+  root: HTMLElement; value: () => SongPick | null; reset: () => void;
+} {
+  let picked = initial;
+  const root = node("div", "ml-field ml-song-field");
+  root.appendChild(node("span", "ml-field__label", "song"));
+  const chosen = node("div", "ml-song-chosen");
+  const searchRow = node("div", "ml-song-search");
+  const input = node("input", "ml-field__input");
+  input.type = "search";
+  input.placeholder = "a song that goes with it";
+  input.setAttribute("autocomplete", "off");
+  const find = button("find", "outline");
+  append(searchRow, input, find);
+  const results = node("ul", "ml-song-results");
+  const status = node("p", "ml-song-status");
+  append(root, chosen, searchRow, status, results);
+
+  const draw = (): void => {
+    chosen.replaceChildren();
+    chosen.hidden = !picked;
+    searchRow.hidden = !!picked;
+    if (!picked) return;
+    const chip = node("span", "ml-chip ml-chip--song", `♪ ${picked.title}`);
+    const remove = node("button", "ml-song-chosen__remove", "×");
+    remove.type = "button";
+    remove.appendChild(node("span", "ml-sr-only", "remove song"));
+    remove.addEventListener("click", () => { picked = null; draw(); input.focus(); });
+    append(chosen, chip, remove);
+  };
+
+  let version = 0;
+  const search = async (): Promise<void> => {
+    const query = input.value.trim();
+    if (!query) return;
+    const mine = ++version;
+    results.replaceChildren();
+    status.textContent = "searching youtube...";
+    find.disabled = true;
+    try {
+      const found = await store.songs.search(query);
+      if (mine !== version) return;
+      status.textContent = found.length ? "" : "nothing found. try other words?";
+      for (const result of found) {
+        const item = node("li");
+        const pick = node("button", "ml-song-result");
+        pick.type = "button";
+        append(pick,
+          node("span", "ml-song-result__title", result.videoTitle),
+          node("span", "ml-song-result__meta",
+            [result.channel, result.duration ? formatTime(result.duration) : ""].filter(Boolean).join(" · ")));
+        pick.addEventListener("click", () => {
+          picked = { title: result.title, url: result.url };
+          results.replaceChildren();
+          input.value = "";
+          draw();
+        });
+        item.appendChild(pick);
+        results.appendChild(item);
+      }
+    } catch (error) {
+      if (mine !== version) return;
+      status.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      if (mine === version) find.disabled = false;
+    }
+  };
+  find.addEventListener("click", () => void search());
+  // Enter searches instead of submitting the form.
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); void search(); }
+  });
+
+  draw();
+  return {
+    root,
+    value: () => picked,
+    reset: () => {
+      picked = null; ++version; input.value = ""; status.textContent = ""; results.replaceChildren();
+      find.disabled = false; draw();
+    },
+  };
 }

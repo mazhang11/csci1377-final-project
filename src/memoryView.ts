@@ -2,6 +2,8 @@ import { ItemView, MarkdownRenderer, Notice, TAbstractFile, TFile, ViewStateResu
 import { Memory, MemoryStore } from "./store";
 import { append, button, iconButton, node } from "./ui/components";
 import { buildMemoryForm } from "./ui/memoryForm";
+import { SnippetPlayer, muteButton } from "./music/player";
+import { SNIPPET_SECONDS, formatTime } from "./music/songs";
 
 /** One memory: its details at the top, a photo gallery below, and an edit mode. */
 export const MEMORY_VIEW = "icif-memory";
@@ -12,6 +14,11 @@ export class MemoryView extends ItemView {
   private editing = false;
   private root?: HTMLDivElement;
   private renderTimer = 0;
+  /** The song's 30-second snippet, kept across re-renders while the song and start are the same. */
+  private player?: SnippetPlayer;
+  private playerKey = "";
+  /** This is the last memory/main-area tab the user went to: only it plays. */
+  private foreground = false;
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -52,10 +59,24 @@ export class MemoryView extends ItemView {
     this.registerEvent(this.app.vault.on("delete", (file) => {
       if (file.path === this.path) this.scheduleRender();
     }));
+    // Play only while this tab is the one in front; restored tabs stay quiet.
+    this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+      if (leaf && leaf.getRoot() === this.app.workspace.rootSplit) {
+        this.foreground = leaf === this.leaf;
+        this.updatePlayback();
+      }
+    }));
+    this.registerEvent(this.app.workspace.on("layout-change", () => this.updatePlayback()));
+    this.foreground = this.app.workspace.getMostRecentLeaf() === this.leaf;
+    // A failed download changes nothing in the note: re-render to drop "downloading...".
+    const downloadEnded = (path: string): void => { if (path === this.path && !this.editing) this.scheduleRender(); };
+    this.store.songs.onDownloadEnd.add(downloadEnded);
+    this.register(() => this.store.songs.onDownloadEnd.delete(downloadEnded));
     await this.render();
   }
 
   async onClose(): Promise<void> {
+    this.stopSong();
     window.clearTimeout(this.renderTimer);
     this.root?.remove();
     this.root = undefined;
@@ -78,7 +99,97 @@ export class MemoryView extends ItemView {
     this.memory = await this.store.read(file);
     this.refreshTabTitle();
     if (!this.root) return;
-    this.root.replaceChildren(this.editing ? this.makeEditScreen(this.memory) : await this.makeDetailScreen(this.memory));
+    const screen = this.editing ? this.makeEditScreen(this.memory) : await this.makeDetailScreen(this.memory);
+    if (!this.root) return;
+    this.root.replaceChildren(screen);
+    if (this.editing || !this.memory.song?.file) this.stopSong();
+    this.updatePlayback();
+  }
+
+  private updatePlayback(): void {
+    if (!this.player) return;
+    if (this.foreground && !this.editing && this.containerEl.isShown()) this.player.play();
+    else this.player.pause();
+  }
+
+  private stopSong(): void {
+    this.player?.destroy();
+    this.player = undefined;
+    this.playerKey = "";
+  }
+
+  /** The song bar: what's playing, mute, and choosing the 30 seconds. */
+  private makeSongBar(memory: Memory): HTMLElement | undefined {
+    const song = memory.song;
+    if (!song) return undefined;
+    const bar = node("section", "ml-song-bar");
+    const label = node("span", "ml-song-bar__title", `♪ ${song.title}`);
+
+    if (!song.file) {
+      const downloading = this.store.songs.isDownloading(memory.file);
+      append(bar, label, node("span", "ml-song-bar__status", downloading ? "downloading..." : "not downloaded"));
+      if (!downloading) {
+        bar.appendChild(button("try again", "quiet", () => {
+          this.store.retrySongDownload(memory);
+          void this.render();
+        }));
+      }
+      return bar;
+    }
+
+    const key = `${song.file.path}@${song.start}`;
+    if (!this.player || this.playerKey !== key) {
+      this.stopSong();
+      this.player = new SnippetPlayer(this.app, this.store.songs, song.file, song.start);
+      this.playerKey = key;
+    }
+    const player = this.player;
+    const mute = muteButton(this.store.songs, (muted) => { player.audio.muted = muted; });
+
+    // Choosing the 30 seconds: a slider over the whole song; previews as it moves.
+    const picker = node("div", "ml-song-picker");
+    picker.hidden = true;
+    const range = node("input", "ml-song-picker__range");
+    range.type = "range";
+    range.min = "0";
+    range.step = "1";
+    range.value = String(song.start);
+    const when = node("span", "ml-song-picker__when");
+    const showWhen = (): void => {
+      const start = Number(range.value);
+      when.textContent = `${formatTime(start)} – ${formatTime(start + SNIPPET_SECONDS)}`;
+    };
+    const setMax = (): void => {
+      if (Number.isFinite(player.audio.duration)) {
+        range.max = String(Math.max(0, Math.floor(player.audio.duration - SNIPPET_SECONDS)));
+      }
+    };
+    setMax();
+    player.audio.addEventListener("loadedmetadata", setMax);
+    showWhen();
+    range.addEventListener("input", showWhen);
+    range.addEventListener("change", () => { player.setStart(Number(range.value)); this.updatePlayback(); });
+    const save = button("keep this part", "primary", () => {
+      save.disabled = true;
+      // The page re-renders once the note changes; the player is rebuilt at the new start.
+      void this.store.setSongStart(memory.file, Number(range.value));
+    });
+    const cancel = button("cancel", "quiet", () => {
+      range.value = String(song.start);
+      showWhen();
+      player.setStart(song.start);
+      picker.hidden = true;
+      choose.hidden = false;
+    });
+    append(picker, range, when, cancel, save);
+
+    const choose = iconButton("icif-snippet", "Choose the 30 seconds that play", () => {
+      picker.hidden = false;
+      choose.hidden = true;
+      range.focus();
+    });
+    append(bar, label, choose, mute, picker);
+    return bar;
   }
 
   /** The tab title comes from getDisplayText(); there's no public API to refresh it. */
@@ -106,6 +217,8 @@ export class MemoryView extends ItemView {
       node("span", "ml-memory-date", memory.date || "undated"),
       node("h1", "ml-display", memory.title));
     page.appendChild(header);
+    const songBar = this.makeSongBar(memory);
+    if (songBar) page.appendChild(songBar);
 
     const details = node("dl", "ml-memory-details");
     const row = (label: string, values: string[], chipClass: string, format = (v: string) => v): void => {

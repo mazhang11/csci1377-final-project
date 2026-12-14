@@ -1,28 +1,7 @@
-import { setIcon } from "obsidian";
-import { append, node } from "./components";
+import { Menu, setIcon } from "obsidian";
+import { append, iconButton, node } from "./components";
 
-/**
- * Scrapbook cards: a small preview of the scrapbook with its title below.
- *
- * PLACEHOLDER: scrapbooks don't exist yet. PLACEHOLDER_SCRAPBOOKS stands in
- * for real data and previews are drawn as abstract collages from `palette`.
- * Replace both once scrapbooks are stored in icif/scrapbooks.
- */
-
-export interface ScrapbookSummary {
-  title: string;
-  /** Placeholder only: colours for the drawn preview. */
-  palette: [string, string, string];
-}
-
-export const PLACEHOLDER_SCRAPBOOKS: ScrapbookSummary[] = [
-  { title: "summer 2026", palette: ["#a9c9dc", "#f1d3b3", "#cfe3d3"] },
-  { title: "cape cod", palette: ["#c7dbe6", "#e9dcc4", "#9fbfd3"] },
-  { title: "friendsgiving", palette: ["#efc9b0", "#d9c4a5", "#f3e2c7"] },
-  { title: "first snow", palette: ["#dfe9ef", "#c3d4df", "#f4f7f8"] },
-  { title: "birthday week", palette: ["#f2c6cf", "#cfe0ef", "#f7e3b5"] },
-  { title: "late night walks", palette: ["#9fb3cc", "#c9c3dd", "#e3e8f0"] },
-];
+/** Scrapbook cards: a preview of the first page with the title below. */
 
 function activate(card: HTMLElement, action: () => void): void {
   card.tabIndex = 0;
@@ -33,16 +12,37 @@ function activate(card: HTMLElement, action: () => void): void {
   });
 }
 
-export function scrapbookCard(scrapbook: ScrapbookSummary, onOpen: () => void): HTMLElement {
+export interface ScrapbookCardActions {
+  /** Shown as a trash button on hover (unless `noDeleteButton`), and in the right-click menu. */
+  onDelete: () => void;
+  /** Leave out the hover trash button; "delete" stays in the right-click menu. */
+  noDeleteButton?: boolean;
+  /** More right-click menu items, above "delete". */
+  menu?: (menu: Menu) => void;
+}
+
+export function scrapbookCard(title: string, preview: HTMLElement, onOpen: () => void, actions?: ScrapbookCardActions): HTMLElement {
   const card = node("div", "ml-scrapbook");
-  const preview = node("div", "ml-scrapbook__preview");
-  scrapbook.palette.forEach((colour, index) => {
-    const page = node("span", `ml-scrapbook__page ml-scrapbook__page--${index + 1}`);
-    page.style.background = colour;
-    preview.appendChild(page);
-  });
-  append(card, preview, node("span", "ml-scrapbook__title", scrapbook.title));
+  const frame = node("div", "ml-scrapbook__preview");
+  frame.appendChild(preview);
+  append(card, frame, node("span", "ml-scrapbook__title", title));
   activate(card, onOpen);
+  if (actions && !actions.noDeleteButton) {
+    const remove = iconButton("trash-2", `Delete “${title}”`, () => actions.onDelete());
+    remove.classList.add("ml-scrapbook__delete");
+    remove.addEventListener("click", (e) => e.stopPropagation());
+    remove.addEventListener("keydown", (e) => e.stopPropagation());
+    frame.appendChild(remove);
+  }
+  if (actions) {
+    card.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const menu = new Menu();
+      actions.menu?.(menu);
+      menu.addItem((item) => item.setTitle("Delete").setIcon("trash-2").onClick(() => actions.onDelete()));
+      menu.showAtMouseEvent(e);
+    });
+  }
   return card;
 }
 

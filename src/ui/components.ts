@@ -49,6 +49,9 @@ export function field(
     ? node("textarea", "ml-field__input ml-field__textarea")
     : node("input", "ml-field__input");
   if (input instanceof HTMLInputElement) input.type = options.type ?? "text";
+  // Turn off the browser's own "previously entered" dropdown; fields that
+  // want suggestions get ours via attachAutocomplete.
+  input.setAttribute("autocomplete", "off");
   if (options.placeholder) input.placeholder = options.placeholder;
   if (options.value) input.value = options.value;
   if (options.required) input.required = true;

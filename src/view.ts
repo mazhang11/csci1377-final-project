@@ -1,15 +1,24 @@
-import { ItemView, Notice, TAbstractFile, TFile, WorkspaceLeaf } from "obsidian";
+import { ItemView, Notice, TAbstractFile, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import { DB, MemoryStore, PROP } from "./store";
-import { append, iconButton, node } from "./ui/components";
+import { renderThumbnail } from "./scrapbook/render";
+import { ScrapbookEntry, ScrapbookStore } from "./scrapbook/store";
+import { append, button, field, iconButton, node } from "./ui/components";
 import { FilterField, FilterForm, buildFilterForm } from "./ui/filterForm";
-import { PLACEHOLDER_SCRAPBOOKS, newScrapbookCard, scrapbookCard } from "./ui/scrapbooks";
-import { buildMemoryForm, splitValues } from "./ui/memoryForm";
+import { newScrapbookCard, scrapbookCard } from "./ui/scrapbooks";
+import { changeBinding, deleteScrapbook } from "./scrapbook/actions";
+import { buildMemoryForm } from "./ui/memoryForm";
+import { MemoryReader, matches, memoryRecord, scrapbookRecord } from "./search";
+import { RecallScreen } from "./recall/recall";
+import { openProfile } from "./ui/profile";
+import { BookshelfScreen } from "./bookshelf/shelf";
+import { BookViewer } from "./bookshelf/viewer";
+import { BookshelfStore } from "./bookshelf/store";
 
 /** The UI is kept separate from the existing memory storage format. */
 export const MEMORY_LANE_VIEW = "icif-memory-lane";
 
 type FilterKey = "keyword" | "from" | "to" | "people" | "places" | "tags" | "feelings";
-type ListKey = "people" | "places" | "tags" | "feelings";
+import type { ListKey } from "./search";
 const LIST_PROP: Record<ListKey, string> = {
   people: PROP.people, places: PROP.places, tags: PROP.tags, feelings: PROP.feelings,
 };
@@ -27,7 +36,6 @@ interface MemoryResult {
 }
 
 const blankFilters = (): Filters => ({ keyword: "", from: "", to: "", people: "", places: "", tags: "", feelings: "" });
-const normalize = (value: string): string => value.toLocaleLowerCase().trim();
 /** Flatten a memory's notes into a one-paragraph excerpt for the cards. */
 export function notesExcerpt(notes: string): string {
   return notes
@@ -50,19 +58,41 @@ export class MemoryLaneView extends ItemView {
   private memoryFilters?: FilterForm;
   private scrapbookFilters?: FilterForm;
   private scrapbooksScreen?: HTMLElement;
+  private newScrapbookScreen?: HTMLElement;
+  private shelfScroller?: HTMLElement;
+  private shelf?: HTMLElement;
+  private pickBar?: HTMLElement;
+  private pickCount?: HTMLElement;
+  private scrapbookGrid?: HTMLElement;
+  private scrapbookTimer = 0;
+  /** Submitted scrapbook filters, or undefined when showing all scrapbooks. */
+  private scrapbookQuery?: Record<string, string>;
+  private scrapbookVersion = 0;
+  /**
+   * Set while choosing memories for a new scrapbook, or for an existing one
+   * (`target`; its current memories are `existing`), paths in click order.
+   */
+  private picking?: { title: string; selected: string[]; target?: TFile; existing?: Set<string> };
+  private pickCreate?: HTMLButtonElement;
+  private pickHint?: HTMLElement;
   private cached: MemoryResult[] = [];
   private searchSubmitted = false;
   private searchVersion = 0;
-  private scrollFrame = 0;
-  private lastFrame = 0;
-  private paused = false;
-  private scrollPosition = 0;
   private refreshTimer = 0;
+  private recall?: RecallScreen;
+  private bookshelf?: BookshelfScreen;
+  private viewer?: BookViewer;
+  private shelves?: BookshelfStore;
+  private recallTimer = 0;
 
   constructor(
     leaf: WorkspaceLeaf,
     private store: MemoryStore,
     private openMemory: (file: TFile) => void,
+    private scrapbooks: ScrapbookStore,
+    private openScrapbook: (file: TFile) => void,
+    /** Hand memories picked for an existing scrapbook back to its editor. */
+    private addToScrapbook: (file: TFile, paths: string[]) => void,
   ) { super(leaf); }
 
   getViewType(): string { return MEMORY_LANE_VIEW; }
@@ -76,26 +106,57 @@ export class MemoryLaneView extends ItemView {
     this.createScreen = this.makeCreateScreen();
     this.searchScreen = this.makeSearchScreen();
     this.scrapbooksScreen = this.makeScrapbooksScreen();
+    this.newScrapbookScreen = this.makeNewScrapbookScreen();
     this.searchScreen.hidden = true;
     this.scrapbooksScreen.hidden = true;
-    append(this.root, this.createScreen, this.searchScreen, this.scrapbooksScreen);
+    this.newScrapbookScreen.hidden = true;
+    append(this.root, this.createScreen, this.searchScreen, this.scrapbooksScreen, this.newScrapbookScreen);
     content.appendChild(this.root);
+    void this.renderScrapbooks();
 
     const onChange = (file: TAbstractFile): void => {
-      if (file.path.startsWith(`${DB}/`)) this.refreshIfSearching();
+      if (file.path.startsWith(`${DB}/`)) { this.refreshIfSearching(); this.refreshRecall(); }
+      if (this.scrapbooks.isScrapbookPath(file.path)) this.refreshScrapbooks();
     };
+    // The book being read was deleted elsewhere: back to the shelf.
+    this.registerEvent(this.app.vault.on("delete", (file) => {
+      const open = this.viewer?.file?.path;
+      if (open && (open === file.path || open.startsWith(`${file.path}/`)) && this.viewer && !this.viewer.el.hidden) {
+        this.showBookshelf();
+      }
+    }));
     this.registerEvent(this.app.vault.on("create", onChange));
     this.registerEvent(this.app.vault.on("delete", onChange));
     this.registerEvent(this.app.vault.on("rename", onChange));
     this.registerEvent(this.app.metadataCache.on("changed", onChange));
+    this.registerEvent(this.app.vault.on("modify", (file) => {
+      if (this.scrapbooks.isScrapbookPath(file.path)) this.refreshScrapbooks();
+    }));
+    // A book's music stops while this tab is hidden behind another one.
+    const audible = (): void => this.viewer?.setAudible(this.containerEl.isShown());
+    this.registerEvent(this.app.workspace.on("layout-change", audible));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", audible));
   }
 
   async onClose(): Promise<void> {
-    this.stopCarousel();
     window.clearTimeout(this.refreshTimer);
+    window.clearTimeout(this.scrapbookTimer);
+    window.clearTimeout(this.recallTimer);
+    this.recall?.destroy();
+    this.recall = undefined;
+    this.bookshelf?.destroy();
+    this.bookshelf = undefined;
+    this.viewer?.destroy();
+    this.viewer = undefined;
     ++this.searchVersion;
     this.root?.remove();
     this.root = undefined;
+  }
+
+  private refreshRecall(): void {
+    if (!this.recall || this.recall.el.hidden) return;
+    window.clearTimeout(this.recallTimer);
+    this.recallTimer = window.setTimeout(() => void this.recall?.refresh(), 300);
   }
 
   /** Debounced: one save fires several vault/metadata events in a row. */
@@ -138,9 +199,11 @@ export class MemoryLaneView extends ItemView {
     const headline = node("h1", "ml-display", "let's find a memory");
     headline.id = `ml-heading-${++headingIds}`;
     screen.setAttribute("aria-labelledby", headline.id);
+    // Mirrored corner buttons: query on the left (over the filters), add on
+    // the right (over the memory list).
+    const query = iconButton("search", "Query memories", () => this.showQuery());
     const newMemory = iconButton("plus", "Add a new memory", () => this.showCreate());
-    // Empty first column keeps the heading centred now that there's no back button.
-    append(top, node("span"), headline, newMemory);
+    append(top, query, headline, newMemory);
 
     const layout = node("div", "ml-search-layout");
     this.memoryFilters = buildFilterForm(this.filterFields(), {
@@ -159,19 +222,8 @@ export class MemoryLaneView extends ItemView {
     const filters = this.memoryFilters.form;
 
     this.resultsWindow = node("div", "ml-results-window");
-    this.resultsWindow.addEventListener("mouseenter", () => { this.paused = true; });
-    this.resultsWindow.addEventListener("mouseleave", () => {
-      this.scrollPosition = this.resultsWindow?.scrollTop ?? 0;
-      this.paused = false;
-    });
-    this.resultsWindow.addEventListener("focusin", () => { this.paused = true; });
-    this.resultsWindow.addEventListener("focusout", () => {
-      this.scrollPosition = this.resultsWindow?.scrollTop ?? 0;
-      this.paused = false;
-    });
-    this.resultsWindow.addEventListener("touchstart", () => { this.paused = true; }, { passive: true });
     append(layout, filters, this.resultsWindow);
-    append(screen, top, layout, this.makeScrapbookShelf());
+    append(screen, top, layout, this.makeScrapbookShelf(), this.makePickBar());
     return screen;
   }
 
@@ -181,10 +233,8 @@ export class MemoryLaneView extends ItemView {
       ({ key, label, placeholder, type: "text", multi: true, suggest: () => this.store.knownValues(LIST_PROP[key]) });
     return [
       {
+        // No suggestions: keyword is free text.
         key: "keyword", label: "keyword", placeholder: "a word, a feeling, a title", type: "search",
-        suggest: () => [...this.cached.map((m) => m.title),
-          ...this.store.knownValues(PROP.people), ...this.store.knownValues(PROP.places),
-          ...this.store.knownValues(PROP.tags), ...this.store.knownValues(PROP.feelings)],
       },
       { key: "from", label: "from", type: "date" },
       { key: "to", label: "to", type: "date" },
@@ -195,30 +245,51 @@ export class MemoryLaneView extends ItemView {
     ];
   }
 
-  // ---- Scrapbooks (UI only for now) ----------------------------------------
-
-  /** Placeholder action until scrapbooks exist. */
-  private scrapbooksComingSoon(): void {
-    new Notice("Scrapbooks are coming soon.");
-  }
+  // ---- Scrapbooks ---------------------------------------------------------
 
   /** Bottom row of the search page: new + scrapbooks, with a fixed "see all" button. */
   private makeScrapbookShelf(): HTMLElement {
     const shelf = node("section", "ml-shelf");
     const label = node("h2", "ml-shelf__label", "scrapbooks");
     const row = node("div", "ml-shelf__row");
-    const scroller = node("div", "ml-shelf__scroller");
-    scroller.appendChild(newScrapbookCard(() => this.scrapbooksComingSoon()));
-    for (const scrapbook of PLACEHOLDER_SCRAPBOOKS) {
-      scroller.appendChild(scrapbookCard(scrapbook, () => this.scrapbooksComingSoon()));
-    }
+    this.shelfScroller = node("div", "ml-shelf__scroller");
     // Outside the scroller, so it stays put while the row scrolls.
     const seeAll = iconButton("layout-grid", "See all scrapbooks", () => this.showScrapbooks());
     seeAll.classList.add("ml-shelf__all");
     seeAll.appendChild(node("span", "ml-shelf__all-text", "all"));
-    append(row, scroller, seeAll);
+    const bookshelf = iconButton("library", "Bookshelf", () => this.showBookshelf());
+    bookshelf.classList.add("ml-shelf__all");
+    bookshelf.appendChild(node("span", "ml-shelf__all-text", "shelf"));
+    const buttons = node("div", "ml-shelf__buttons");
+    append(buttons, seeAll, bookshelf);
+    append(row, this.shelfScroller, buttons);
     append(shelf, label, row);
+    this.shelf = shelf;
     return shelf;
+  }
+
+  /** Replaces the shelf while picking memories for a new scrapbook. */
+  private makePickBar(): HTMLElement {
+    const bar = node("section", "ml-pick-bar");
+    bar.hidden = true;
+    const text = node("div", "ml-pick-bar__text");
+    this.pickCount = node("span", "ml-pick-bar__count");
+    this.pickHint = node("span", "ml-pick-bar__hint", "click memories to add or remove them");
+    append(text, this.pickCount, this.pickHint);
+    const cancel = button("cancel", "quiet", () => {
+      // Adding to an existing scrapbook: cancel goes back to its editor.
+      const target = this.picking?.target;
+      this.stopPicking();
+      if (target) this.openScrapbook(target);
+    });
+    const create = button("create scrapbook", "primary", () => void this.createPickedScrapbook());
+    create.classList.add("ml-pick-bar__create");
+    this.pickCreate = create;
+    const actions = node("div", "ml-pick-bar__actions");
+    append(actions, cancel, create);
+    append(bar, text, actions);
+    this.pickBar = bar;
+    return bar;
   }
 
   /** Full-page scrapbook browser: same filters as memories, plus a memories field. */
@@ -238,17 +309,13 @@ export class MemoryLaneView extends ItemView {
     });
     this.scrapbookFilters = buildFilterForm(fields, {
       submitLabel: "find scrapbooks",
-      onSubmit: () => this.scrapbooksComingSoon(),
-      onClear: () => {},
+      onSubmit: (values) => { this.scrapbookQuery = values; void this.renderScrapbooks(); },
+      onClear: () => { this.scrapbookQuery = undefined; void this.renderScrapbooks(); },
     });
 
-    const grid = node("div", "ml-scrapbook-grid");
-    grid.appendChild(newScrapbookCard(() => this.scrapbooksComingSoon()));
-    for (const scrapbook of PLACEHOLDER_SCRAPBOOKS) {
-      grid.appendChild(scrapbookCard(scrapbook, () => this.scrapbooksComingSoon()));
-    }
+    this.scrapbookGrid = node("div", "ml-scrapbook-grid");
     const results = node("div", "ml-results-window");
-    results.appendChild(grid);
+    results.appendChild(this.scrapbookGrid);
 
     const layout = node("div", "ml-search-layout");
     append(layout, this.scrapbookFilters.form, results);
@@ -256,20 +323,248 @@ export class MemoryLaneView extends ItemView {
     return screen;
   }
 
-  private showScreen(screen: HTMLElement | undefined): void {
-    for (const s of [this.createScreen, this.searchScreen, this.scrapbooksScreen]) {
-      if (s) s.hidden = s !== screen;
+  /** Step 1 of a new scrapbook: name it. Step 2 picks memories on the search page. */
+  private makeNewScrapbookScreen(): HTMLElement {
+    const screen = node("section", "ml-create-screen ml-new-scrapbook-screen");
+    const shell = node("div", "ml-create-shell");
+    const header = node("header", "ml-create-heading");
+    const heading = node("h1", "ml-display", "new scrapbook");
+    heading.id = `ml-heading-${++headingIds}`;
+    screen.setAttribute("aria-labelledby", heading.id);
+    const back = iconButton("arrow-left", "Back to find a memory", () => this.returnToSearch());
+    back.classList.add("ml-back-button");
+    append(header, back, heading);
+
+    const form = node("form", "ml-create-form ml-new-scrapbook-form");
+    const title = field("title", { placeholder: "name this scrapbook", required: true });
+    title.root.classList.add("ml-form-full");
+    const actions = node("div", "ml-create-actions ml-form-full");
+    const next = button("add memories", "primary");
+    next.type = "submit";
+    actions.appendChild(next);
+    append(form, title.root, actions);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const name = title.input.value.trim();
+      if (!name) { new Notice("Give the scrapbook a title first."); title.input.focus(); return; }
+      form.reset();
+      this.startPicking(name);
+    });
+    this.focusScrapbookTitle = () => title.input.focus();
+
+    append(shell, header, form);
+    screen.appendChild(shell);
+    return screen;
+  }
+
+  private focusScrapbookTitle?: () => void;
+
+  showNewScrapbook(): void {
+    this.stopPicking();
+    this.showScreen(this.newScrapbookScreen);
+    this.focusScrapbookTitle?.();
+  }
+
+  /** From a scrapbook's editor: pick more memories for it on the search page. */
+  startAddingTo(file: TFile, title: string, existing: string[]): void {
+    this.stopPicking();
+    this.startPicking(title, { target: file, existing: new Set(existing) });
+  }
+
+  private startPicking(title: string, add?: { target: TFile; existing: Set<string> }): void {
+    this.picking = { title, selected: [], ...add };
+    if (this.pickCreate) this.pickCreate.textContent = add ? "add to scrapbook" : "create scrapbook";
+    if (this.pickHint) {
+      this.pickHint.textContent = add
+        ? "click memories to add them. Ones already in it are marked."
+        : "click memories to add or remove them";
+    }
+    this.showScreen(this.searchScreen);
+    this.root?.classList.add("is-picking");
+    if (this.shelf) this.shelf.hidden = true;
+    if (this.pickBar) this.pickBar.hidden = false;
+    this.updatePickBar();
+    void this.renderResults();
+  }
+
+  private stopPicking(): void {
+    if (!this.picking) return;
+    this.picking = undefined;
+    this.root?.classList.remove("is-picking");
+    if (this.shelf) this.shelf.hidden = false;
+    if (this.pickBar) this.pickBar.hidden = true;
+    this.resultsWindow?.querySelectorAll(".is-picked, .is-included").forEach((el) => el.classList.remove("is-picked", "is-included"));
+  }
+
+  private togglePicked(path: string): void {
+    if (!this.picking || this.picking.existing?.has(path)) return;
+    const selected = this.picking.selected;
+    const index = selected.indexOf(path);
+    if (index >= 0) selected.splice(index, 1); else selected.push(path);
+    const picked = index < 0;
+    this.resultsWindow?.querySelectorAll<HTMLElement>(".ml-memory-card").forEach((card) => {
+      if (card.dataset.path === path) card.classList.toggle("is-picked", picked);
+    });
+    this.updatePickBar();
+  }
+
+  private updatePickBar(): void {
+    if (!this.picking || !this.pickCount) return;
+    const n = this.picking.selected.length;
+    const what = this.picking.target ? (n === 1 ? "new memory" : "new memories") : (n === 1 ? "memory" : "memories");
+    this.pickCount.textContent = `${this.picking.title}: ${n} ${what} selected`;
+  }
+
+  private async createPickedScrapbook(): Promise<void> {
+    if (!this.picking) return;
+    const { title, selected, target } = this.picking;
+    if (selected.length === 0) { new Notice("Pick at least one memory first."); return; }
+    if (target) {
+      this.stopPicking();
+      this.addToScrapbook(target, [...selected]);
+      return;
+    }
+    try {
+      const file = await this.scrapbooks.create(title, [...selected]);
+      this.stopPicking();
+      this.openScrapbook(file);
+    } catch (error) {
+      console.error("in case i forget: couldn't create scrapbook", error);
+      new Notice(`Couldn't create scrapbook: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
+  private refreshScrapbooks(): void {
+    window.clearTimeout(this.scrapbookTimer);
+    this.scrapbookTimer = window.setTimeout(() => {
+      void this.renderScrapbooks();
+      if (this.bookshelf && !this.bookshelf.el.hidden) void this.bookshelf.refresh();
+    }, 400);
+  }
+
+  /**
+   * Fill the shelf (always every scrapbook) and the all-scrapbooks grid
+   * (filtered when a scrapbook search has been submitted).
+   */
+  private async renderScrapbooks(): Promise<void> {
+    const version = ++this.scrapbookVersion;
+    const entries = await this.scrapbooks.list();
+    const query = this.scrapbookQuery;
+    let shown = entries;
+    if (query) {
+      // Build each scrapbook's combined record from its memories (each memory read once).
+      const reader = new MemoryReader(this.store, (path) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        return file instanceof TFile ? file : null;
+      });
+      const records = await Promise.all(entries.map(async (entry) =>
+        scrapbookRecord(entry.data, await reader.readAll(entry.data.memories))));
+      shown = entries.filter((_, i) => matches(records[i], query));
+    }
+    if (version !== this.scrapbookVersion) return; // a newer render started meanwhile
+
+    // `onSearchPage`: the row on "let's find a memory", which has no hover trash button.
+    const card = (entry: ScrapbookEntry, width: number, onSearchPage = false): HTMLElement =>
+      scrapbookCard(entry.data.book?.title ?? entry.data.title, renderThumbnail(this.app, entry.data.pages[0], width),
+        // A bound book opens to be read; a draft opens in the editor.
+        () => entry.data.book ? this.showBook(entry.file) : this.openScrapbook(entry.file),
+        {
+          onDelete: () => void deleteScrapbook(this.app, this.scrapbooks, entry.file),
+          noDeleteButton: onSearchPage,
+          menu: (menu) => {
+            if (entry.data.book) menu.addItem((item) => item.setTitle("Read").setIcon("book-open").onClick(() => this.showBook(entry.file)));
+            menu.addItem((item) => item.setTitle("Edit pages").setIcon("pencil").onClick(() => this.openScrapbook(entry.file)));
+            if (entry.data.book) {
+              menu.addItem((item) => item.setTitle("Edit binding").setIcon("palette")
+                .onClick(() => void changeBinding(this.app, this.scrapbooks, entry.file)));
+            }
+          },
+        });
+    if (this.shelfScroller) {
+      this.shelfScroller.replaceChildren(newScrapbookCard(() => this.showNewScrapbook()));
+      for (const entry of entries) this.shelfScroller.appendChild(card(entry, 158, true));
+    }
+    if (this.scrapbookGrid) {
+      this.scrapbookGrid.replaceChildren();
+      if (!query) this.scrapbookGrid.appendChild(newScrapbookCard(() => this.showNewScrapbook()));
+      for (const entry of shown) this.scrapbookGrid.appendChild(card(entry, 198));
+      if (query && shown.length === 0) {
+        this.scrapbookGrid.appendChild(node("p", "ml-status ml-scrapbook-grid__empty",
+          entries.length ? "no scrapbooks match these filters." : "no scrapbooks yet."));
+      }
+    }
+  }
+
+  private showScreen(screen: HTMLElement | undefined): void {
+    for (const s of [this.createScreen, this.searchScreen, this.scrapbooksScreen, this.newScrapbookScreen,
+      this.recall?.el, this.bookshelf?.el, this.viewer?.el]) {
+      if (s) s.hidden = s !== screen;
+    }
+    this.recall?.setActive(!!screen && screen === this.recall.el);
+    this.bookshelf?.setActive(!!screen && screen === this.bookshelf.el);
+    this.viewer?.setActive(!!screen && screen === this.viewer.el);
+  }
+
   showScrapbooks(): void {
-    this.stopCarousel();
+    this.stopPicking();
     this.showScreen(this.scrapbooksScreen);
   }
 
   /** Called by the plugin's New memory command, no modal overlays required. */
+  /** The bookshelf; `placing` starts placing that book right away. */
+  showBookshelf(placing?: TFile): void {
+    this.stopPicking();
+    if (!this.bookshelf) {
+      this.shelves ??= new BookshelfStore(this.app);
+      this.bookshelf = new BookshelfScreen({
+        app: this.app, store: this.store, scrapbooks: this.scrapbooks, shelves: this.shelves,
+        openBook: (file) => this.showBook(file),
+        onBack: () => this.returnToSearch(),
+      });
+      this.bookshelf.el.hidden = true;
+      this.root?.appendChild(this.bookshelf.el);
+    }
+    this.showScreen(this.bookshelf.el);
+    void this.bookshelf.show(placing);
+  }
+
+  /** Read a bound book. */
+  showBook(file: TFile): void {
+    this.stopPicking();
+    if (!this.viewer) {
+      this.viewer = new BookViewer({
+        app: this.app, scrapbooks: this.scrapbooks, store: this.store,
+        onBack: () => this.showBookshelf(),
+        edit: (book) => this.openScrapbook(book),
+        move: (book) => this.showBookshelf(book),
+      });
+      this.viewer.el.hidden = true;
+      this.root?.appendChild(this.viewer.el);
+    }
+    this.showScreen(this.viewer.el);
+    void this.viewer.open(file);
+  }
+
+  showProfile(name: string): void {
+    if (this.root) void openProfile(this.app, this.store, name, this.root);
+  }
+
+  /** Recall: timeline, people graph and places map. */
+  showQuery(): void {
+    this.stopPicking();
+    if (!this.recall) {
+      this.recall = new RecallScreen(
+        { app: this.app, store: this.store, openMemory: this.openMemory, showProfile: (name) => this.showProfile(name) },
+        () => this.returnToSearch(),
+      );
+      this.recall.el.hidden = true;
+      this.root?.appendChild(this.recall.el);
+    }
+    this.showScreen(this.recall.el);
+  }
+
   showCreate(): void {
-    this.stopCarousel();
+    this.stopPicking();
     this.showScreen(this.createScreen);
     this.focusTitle?.();
   }
@@ -278,6 +573,7 @@ export class MemoryLaneView extends ItemView {
   returnToSearch(): void {
     if (!this.searchScreen?.hidden) return;
     if (this.createScreen?.hidden === false) { this.showSearch(); return; }
+    this.stopPicking();
     // Coming back from another search-side page (e.g. all scrapbooks): keep filters.
     this.showScreen(this.searchScreen);
     void this.renderResults();
@@ -297,24 +593,12 @@ export class MemoryLaneView extends ItemView {
   }
 
   private passes(memory: MemoryResult): boolean {
-    const f = this.filters;
-    if (f.from && (!memory.date || memory.date < f.from)) return false;
-    if (f.to && (!memory.date || memory.date > f.to)) return false;
-    for (const key of Object.keys(LIST_PROP) as ListKey[]) {
-      const hay = memory[key].map(normalize);
-      for (const term of splitValues(f[key]).map(normalize)) {
-        if (!hay.some((entry) => entry.includes(term))) return false;
-      }
-    }
-    const haystack = normalize([memory.title, memory.date, memory.notes,
-      ...memory.people, ...memory.places, ...memory.tags, ...memory.feelings].join(" "));
-    return normalize(f.keyword).split(/\s+/).filter(Boolean).every((word) => haystack.includes(word));
+    return matches(memoryRecord(memory), this.filters);
   }
 
   private async renderResults(): Promise<void> {
     if (!this.resultsWindow) return;
     const version = ++this.searchVersion;
-    this.stopCarousel();
     this.resultsWindow.replaceChildren(node("p", "ml-status", "finding your memories..."));
     try {
       const files = this.store.memoryFiles();
@@ -332,21 +616,7 @@ export class MemoryLaneView extends ItemView {
           : "your memories will appear here once you've saved one."));
         return;
       }
-      const first = this.makeMemoryStack(sorted);
-      const track = node("div", "ml-loop-track");
-      track.appendChild(first);
-      this.resultsWindow.appendChild(track);
-      // Loop only when one copy of the list overflows the window. Otherwise the
-      // extra copies needed for a seamless loop would be visible as duplicates.
-      const cycle = first.offsetHeight;
-      if (!this.searchSubmitted && cycle > this.resultsWindow.clientHeight) {
-        let copies = 1;
-        while (copies < 12 && (copies < 2 || track.scrollHeight < cycle + this.resultsWindow.clientHeight)) {
-          track.appendChild(this.makeMemoryStack(sorted, true));
-          copies++;
-        }
-        this.startCarousel();
-      }
+      this.resultsWindow.appendChild(this.makeMemoryStack(sorted));
     } catch (error) {
       if (version !== this.searchVersion || !this.resultsWindow) return;
       console.error("in case i forget: memory search error", error);
@@ -354,14 +624,9 @@ export class MemoryLaneView extends ItemView {
     }
   }
 
-  private makeMemoryStack(records: MemoryResult[], duplicate = false): HTMLDivElement {
+  private makeMemoryStack(records: MemoryResult[]): HTMLDivElement {
     const stack = node("div", "ml-memory-stack");
-    if (duplicate) stack.setAttribute("aria-hidden", "true");
-    for (const record of records) {
-      const card = this.makeMemoryCard(record);
-      if (duplicate) card.tabIndex = -1;
-      stack.appendChild(card);
-    }
+    for (const record of records) stack.appendChild(this.makeMemoryCard(record));
     return stack;
   }
 
@@ -369,6 +634,9 @@ export class MemoryLaneView extends ItemView {
     // Not a <button>: Obsidian styles every button with a fixed height,
     // nowrap text and centered flex, which collapses the card layout.
     const card = node("div", "ml-memory-card");
+    card.dataset.path = record.file.path;
+    if (this.picking?.selected.includes(record.file.path)) card.classList.add("is-picked");
+    if (this.picking?.existing?.has(record.file.path)) card.classList.add("is-included");
     card.tabIndex = 0;
     card.setAttribute("role", "button");
     if (record.photo) {
@@ -383,53 +651,29 @@ export class MemoryLaneView extends ItemView {
     body.appendChild(node("h3", "ml-memory-title", record.title));
     if (record.notes) body.appendChild(node("p", "ml-memory-notes", record.notes.slice(0, 280)));
     const chips = node("div", "ml-memory-chips");
-    for (const person of record.people) chips.appendChild(node("span", "ml-chip ml-chip--person", person));
+    for (const person of record.people) {
+      // A person's name opens their profile card (not the memory).
+      const chip = node("span", "ml-chip ml-chip--person is-link", person);
+      chip.addEventListener("click", (e) => { e.stopPropagation(); this.showProfile(person); });
+      chip.addEventListener("keydown", (e) => e.stopPropagation());
+      chips.appendChild(chip);
+    }
     for (const place of record.places) chips.appendChild(node("span", "ml-chip ml-chip--place", place));
     for (const feeling of record.feelings) chips.appendChild(node("span", "ml-chip ml-chip--feeling", feeling));
     for (const tag of record.tags) chips.appendChild(node("span", "ml-chip ml-chip--tag", `#${tag.replace(/^#/, "")}`));
     if (chips.childElementCount) body.appendChild(chips);
     card.appendChild(body);
-    const open = (): void => this.openMemory(record.file);
+    const check = node("span", "ml-memory-card__check");
+    setIcon(check, "check");
+    card.appendChild(check);
+    const open = (): void => {
+      if (this.picking) this.togglePicked(record.file.path);
+      else this.openMemory(record.file);
+    };
     card.addEventListener("click", open);
     card.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
     });
     return card;
-  }
-
-  /** Gentle automatic vertical motion only while browsing, never after search. */
-  private startCarousel(): void {
-    if (!this.resultsWindow || this.searchSubmitted || this.searchScreen?.hidden) return;
-    const results = this.resultsWindow;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    this.lastFrame = 0;
-    this.scrollPosition = results.scrollTop;
-    const frame = (time: number): void => {
-      if (!this.resultsWindow || this.searchSubmitted || this.searchScreen?.hidden) return;
-      const delta = this.lastFrame ? Math.min(time - this.lastFrame, 48) : 0;
-      this.lastFrame = time;
-      if (!this.paused) {
-        const track = results.firstElementChild as HTMLElement | null;
-        const first = track?.firstElementChild as HTMLElement | null;
-        const cycle = first?.offsetHeight ?? 0;
-        if (cycle > 0) {
-          // Each group has matching bottom padding, so wrapping is not visible.
-          // Accumulate fractional pixels; Chromium can round tiny scrollTop
-          // assignments to zero if we only add 0.2px every frame.
-          this.scrollPosition += (delta * 16) / 1000;
-          if (this.scrollPosition >= cycle) this.scrollPosition -= cycle;
-          results.scrollTop = this.scrollPosition;
-        }
-      }
-      this.scrollFrame = window.requestAnimationFrame(frame);
-    };
-    this.scrollFrame = window.requestAnimationFrame(frame);
-  }
-
-  private stopCarousel(): void {
-    if (this.scrollFrame) window.cancelAnimationFrame(this.scrollFrame);
-    this.scrollFrame = 0;
-    this.lastFrame = 0;
-    this.scrollPosition = 0;
   }
 }

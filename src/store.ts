@@ -1,4 +1,7 @@
 import { App, TFile, TFolder } from "obsidian";
+import { PlaceStore } from "./places";
+import { PeopleStore } from "./people";
+import { SongPick, SongService } from "./music/songs";
 
 export const ROOT = "icif";
 export const DB = `${ROOT}/db`;
@@ -15,6 +18,10 @@ export const PROP = {
   tags: "icif_tags",
   feelings: "icif_feelings",
   photos: "icif_photos",
+  song: "icif_song",
+  songUrl: "icif_song_url",
+  songFile: "icif_song_file",
+  songStart: "icif_song_start",
 } as const;
 
 export interface MemoryInput {
@@ -26,6 +33,16 @@ export interface MemoryInput {
   feelings: string[];
   photos: File[];
   notes: string;
+  /** A YouTube song; its MP3 is downloaded in the background after saving. */
+  song?: SongPick | null;
+}
+
+/** A memory's song, as saved in its frontmatter. */
+export interface MemorySong extends SongPick {
+  /** The downloaded MP3, once it's there. */
+  file?: TFile;
+  /** Where its 30-second snippet starts, in seconds. */
+  start: number;
 }
 
 /** A memory as read back from the vault. */
@@ -40,6 +57,7 @@ export interface Memory {
   photos: TFile[];
   /** Markdown under the "# Notes" heading, newlines intact. */
   notes: string;
+  song?: MemorySong;
 }
 
 /** Changes to an existing memory: new photos to add, and which existing photos to keep. */
@@ -68,7 +86,18 @@ const linkTarget = (link: string): string =>
   link.replace(/^!?\[\[/, "").replace(/\]\]$/, "").split("|")[0].trim();
 
 export class MemoryStore {
-  constructor(private app: App) {}
+  /** Where each place label is (icif/places.json). */
+  readonly places: PlaceStore;
+  /** Each person's profile (icif/people.json). */
+  readonly people: PeopleStore;
+  /** Finding and downloading memories' songs. */
+  readonly songs: SongService;
+
+  constructor(private app: App) {
+    this.places = new PlaceStore(app);
+    this.people = new PeopleStore(app);
+    this.songs = new SongService(app);
+  }
 
   /**
    * Pin Obsidian's property types so icif_date gets a date picker and the
@@ -87,6 +116,10 @@ export class MemoryStore {
     mtm.setType(PROP.tags, "multitext");
     mtm.setType(PROP.feelings, "multitext");
     mtm.setType(PROP.photos, "multitext");
+    mtm.setType(PROP.song, "text");
+    mtm.setType(PROP.songUrl, "text");
+    mtm.setType(PROP.songFile, "text");
+    mtm.setType(PROP.songStart, "number");
   }
 
   /** Next ID = highest existing ID + 1, so deleted IDs are never reused. */
@@ -141,8 +174,14 @@ export class MemoryStore {
       fm[PROP.tags] = input.tags;
       fm[PROP.feelings] = input.feelings;
       fm[PROP.photos] = photoNames.map((n) => `[[${n}]]`);
+      if (input.song) {
+        fm[PROP.song] = input.song.title;
+        fm[PROP.songUrl] = input.song.url;
+        fm[PROP.songStart] = 0;
+      }
     });
 
+    if (input.song) void this.songs.download(note, input.song.url);
     return note;
   }
 
@@ -152,6 +191,21 @@ export class MemoryStore {
     for (const link of asList(fm[PROP.photos])) {
       const target = this.app.metadataCache.getFirstLinkpathDest(linkTarget(link), file.path);
       if (target) photos.push(target);
+    }
+    let song: MemorySong | undefined;
+    const songUrl = fm[PROP.songUrl];
+    if (typeof songUrl === "string" && songUrl.trim()) {
+      const fileLink = fm[PROP.songFile];
+      const songFile = typeof fileLink === "string" && fileLink.trim()
+        ? this.app.metadataCache.getFirstLinkpathDest(linkTarget(fileLink), file.path)
+        : null;
+      const start = Number(fm[PROP.songStart]);
+      song = {
+        title: typeof fm[PROP.song] === "string" && fm[PROP.song] ? (fm[PROP.song] as string) : songUrl,
+        url: songUrl.trim(),
+        file: songFile ?? undefined,
+        start: Number.isFinite(start) && start > 0 ? start : 0,
+      };
     }
     return {
       file,
@@ -163,6 +217,7 @@ export class MemoryStore {
       feelings: asList(fm[PROP.feelings]),
       photos,
       notes: notesBody(await this.app.vault.cachedRead(file)),
+      song,
     };
   }
 
@@ -201,6 +256,31 @@ export class MemoryStore {
     for (const photo of current.photos) {
       if (!input.keptPhotos.includes(photo)) await this.app.fileManager.trashFile(photo);
     }
+
+    // Song: unchanged (undefined or same URL), removed (null) or replaced.
+    if (input.song === undefined || input.song?.url === current.song?.url) return;
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      for (const prop of [PROP.song, PROP.songUrl, PROP.songFile, PROP.songStart]) delete fm[prop];
+      if (input.song) {
+        fm[PROP.song] = input.song.title;
+        fm[PROP.songUrl] = input.song.url;
+        fm[PROP.songStart] = 0;
+      }
+    });
+    if (current.song?.file) await this.app.fileManager.trashFile(current.song.file);
+    if (input.song) void this.songs.download(file, input.song.url);
+  }
+
+  /** Save where a memory's 30-second snippet starts. */
+  async setSongStart(file: TFile, start: number): Promise<void> {
+    await this.app.fileManager.processFrontMatter(file, (fm) => {
+      fm[PROP.songStart] = Math.max(0, Math.round(start));
+    });
+  }
+
+  /** Try downloading a memory's song again (after a failure, or if its MP3 went missing). */
+  retrySongDownload(memory: Memory): void {
+    if (memory.song) void this.songs.download(memory.file, memory.song.url);
   }
 
   /**
