@@ -984,7 +984,11 @@
   background: var(--bk-shelf-art, none) left center / auto 100% repeat-x;
   filter: drop-shadow(0 .4cqw .5cqw rgba(80,50,20,.18));
 }
-.bk-book, .bk-slot, .bk-frame { position: absolute; bottom: 0; }
+/* Books and the frame stand a little into the plank (--sink), so their
+   bottom corners overlap the wood; the rows sit above the shelf lines. */
+.bk-case { --sink: calc(var(--shelf) * .45); }
+.bk-row { z-index: 1; }
+.bk-book, .bk-slot, .bk-frame { position: absolute; bottom: calc(-1 * var(--sink)); }
 .bk-book { cursor: pointer; transition: transform .18s ease, opacity .18s ease; }
 .bk-book:hover { transform: translateY(-1.5%); }
 .bk-book:focus-visible { outline: 2px solid var(--ml-blue); outline-offset: 2px; }
@@ -1039,6 +1043,52 @@
 }
 .bk-pile__book:hover .bk-pile__place, .bk-pile__book:focus-visible .bk-pile__place { opacity: 1; }
 .bk-pile__title { font-size: 13px; color: #2f5f80; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The record player (src/bookshelf/records.ts): two square drawings stacked,
+   the open one shown on hover and while a song plays. The art has empty space
+   under the feet, so it's nudged down to stand on the shelf. */
+.bk-record-player {
+  position: absolute; bottom: 0; aspect-ratio: 1; cursor: pointer;
+  transform: translateY(13.3%);
+  filter: drop-shadow(0 .3cqw .4cqw rgba(60,40,20,.2));
+}
+.bk-record-player__art { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; transition: opacity .12s ease; }
+.bk-record-player__art--open { opacity: 0; }
+.bk-record-player:hover .bk-record-player__art--open,
+.bk-record-player:focus-visible .bk-record-player__art--open,
+.bk-record-player.is-playing .bk-record-player__art--open { opacity: 1; }
+.bk-record-player:hover .bk-record-player__art--closed,
+.bk-record-player:focus-visible .bk-record-player__art--closed,
+.bk-record-player.is-playing .bk-record-player__art--closed { opacity: 0; }
+.bk-record-player:focus-visible { outline: none; }
+.bk-case.is-placing .bk-record-player { cursor: default; opacity: .6; }
+.bk-case.is-placing .bk-record-player .bk-record-player__art--open { opacity: 0; }
+.bk-case.is-placing .bk-record-player .bk-record-player__art--closed { opacity: 1; }
+.bk-case.is-placing .bk-record-player.is-playing .bk-record-player__art--open { opacity: 1; }
+.bk-case.is-placing .bk-record-player.is-playing .bk-record-player__art--closed { opacity: 0; }
+
+.bk-records { height: min(640px, 100%); }
+.bk-records__now {
+  display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px;
+  background: #f3ede0; color: #5b4f33;
+}
+.bk-records__now-label { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; opacity: .75; }
+.bk-records__now-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.bk-records__grid {
+  flex: 1; min-height: 120px; overflow-y: auto; padding: 6px 4px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 18px;
+  align-content: start;
+}
+.bk-records__grid > .ml-status { grid-column: 1 / -1; }
+.bk-records__item { cursor: pointer; border-radius: 50%; transition: transform .2s ease; }
+.bk-records__item:hover, .bk-records__item:focus-visible { transform: translateY(-3px); }
+.bk-records__item:focus-visible { outline: 2px solid var(--ml-blue); outline-offset: 3px; }
+.bk-record { display: block; width: 100%; height: auto; filter: drop-shadow(0 4px 6px rgba(20,15,10,.3)); }
+.bk-records__item:hover .bk-record, .bk-records__item.is-playing .bk-record { animation: bk-record-spin 6s linear infinite; }
+@keyframes bk-record-spin { to { transform: rotate(360deg); } }
+.bk-record__vinyl { fill: #161514; }
+.bk-record__groove { fill: none; stroke: #2b2927; stroke-width: .5; }
+.bk-record__shine { fill: none; stroke: rgba(255,255,255,.05); stroke-width: 8; }
+.bk-record__label { fill: #e9e1cf; font-family: var(--ml-serif); letter-spacing: .02em; }
 .bk-frame-editor__colors { gap: 8px; }
 .bk-frame-editor__photo-field { min-height: 0; }
 .bk-frame-editor__photos {
@@ -1179,6 +1229,13 @@
 .sb-photo-frame { position: absolute; pointer-events: none; }
 .sb-photo-frame__corner { position: absolute; background-size: 100% 100%; background-repeat: no-repeat; }
 .sb-photo-frame__deco { position: absolute; background-size: 100% 100%; background-repeat: no-repeat; z-index: 1; }
+/* A film frame's edge markings as text (src/scrapbook/render.ts filmMarkings), in the film's printed orange. */
+.sb-photo-frame__film-text {
+  position: absolute; z-index: 1; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  pointer-events: none; user-select: none; color: #f0a91f; letter-spacing: .08em; font-weight: 700;
+  font-family: "DIN Condensed", "DIN Alternate", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  font-stretch: condensed; text-transform: uppercase;
+}
 .sb-frame-styles { display: flex; gap: 8px; }
 .sb-frame-style {
   display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px; width: 84px;
@@ -1933,3 +1990,6 @@ svg.leaflet-image-layer.leaflet-interactive path {
   position: absolute; z-index: 1; white-space: nowrap; pointer-events: none; user-select: none;
   color: #3b3a36; opacity: .85; letter-spacing: .04em;
 }
+/* Edit memory: "delete memory" sits apart, on the left, in red. */
+.ml-create-actions__delete { margin-right: auto; color: #b5533f !important; }
+.ml-create-actions__delete:hover { color: #923f2e !important; }

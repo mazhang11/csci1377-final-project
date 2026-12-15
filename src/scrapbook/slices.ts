@@ -4,6 +4,7 @@ import polaroidArt from "../../assets/polaroid_frame.png";
 import { applyFont } from "../fonts";
 import reelArt from "../../assets/reel_frame.png";
 import washiTape from "../../assets/washitape.png";
+import maskingTape from "../../assets/maskingtape.png";
 
 /**
  * Stretchy artwork for the page: washi tape and photo frames.
@@ -18,10 +19,29 @@ import washiTape from "../../assets/washitape.png";
  * Everything is cut once per session (and per colour, for frames) and shared.
  */
 
-export interface TapeDesign { id: string; name: string; src: string }
+/**
+ * A tape design. To add one: put its PNG in assets/, import it above and
+ * list it here. The art should be one strip, roughly horizontal, on
+ * transparency; `prepare` can fix art that isn't (see masking tape).
+ */
+export interface TapeDesign {
+  id: string;
+  name: string;
+  src: string;
+  /** Has a pattern (dots) to scatter at random. Plain tape: false, so creases aren't mistaken for dots. */
+  motifs: boolean;
+  /** Clean up the art before it's cut: drop a fake background, straighten it. */
+  prepare?: (img: HTMLImageElement) => HTMLCanvasElement;
+}
 
 export const TAPES: TapeDesign[] = [
-  { id: "washitape", name: "polka", src: washiTape },
+  { id: "washitape", name: "polka", src: washiTape, motifs: true },
+  {
+    id: "maskingtape", name: "masking", src: maskingTape, motifs: false,
+    // Its "transparent" background is a grey checkerboard painted in, and
+    // the strip rises 5.4° to the right.
+    prepare: (img) => straightened(withoutCheckerboard(img), 5.4),
+  },
 ];
 
 export const DEFAULT_TAPE_HEIGHT = 70; // stage units
@@ -203,8 +223,8 @@ export function tapeSlices(id: string): Promise<TapeSlices> {
   if (!pending) {
     const design = TAPES.find((t) => t.id === id) ?? TAPES[0];
     pending = loadImage(design.src).then((img) => {
-      const art = trimmed(img);
-      const motifs = findMotifs(art);
+      const art = trimmed(design.prepare ? design.prepare(img) : img);
+      const motifs: Motifs = design.motifs ? findMotifs(art) : { mask: new Uint8Array(0), sprites: [], coverage: 0 };
       // The tape's own dots line up in rows when repeated, so they're painted
       // out of the art and drawn instead as one random layer over the tape.
       const clean = evenLighting(motifs.sprites.length ? withoutMotifs(art, motifs.mask) : art);
@@ -218,6 +238,68 @@ export function tapeSlices(id: string): Promise<TapeSlices> {
     tapeCache.set(id, pending);
   }
   return pending;
+}
+
+/** A tape's art as it's used (prepared and trimmed), for the tape drawer. */
+export function tapePreview(id: string): Promise<string> {
+  const design = TAPES.find((t) => t.id === id) ?? TAPES[0];
+  if (!design.prepare) return Promise.resolve(design.src);
+  return loadImage(design.src).then((img) => trimmed(design.prepare!(img)).toDataURL("image/png"));
+}
+
+/**
+ * Art whose "transparent" background is a painted grey/white checkerboard:
+ * the grey pixels joined to the image's border become see-through. The tape
+ * itself is tinted, so it's never mistaken for background.
+ */
+function withoutCheckerboard(img: HTMLImageElement): HTMLCanvasElement {
+  const { canvas, g } = canvasOf(img.width, img.height);
+  g.drawImage(img, 0, 0);
+  const { width: w, height: h } = canvas;
+  const data = g.getImageData(0, 0, w, h);
+  const d = data.data;
+  const grey = (p: number): boolean => {
+    const i = p * 4;
+    return Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) <= 8 && d[i] > 170;
+  };
+  const seen = new Uint8Array(w * h);
+  const stack: number[] = [];
+  for (let x = 0; x < w; x++) stack.push(x, (h - 1) * w + x);
+  for (let y = 0; y < h; y++) stack.push(y * w, y * w + w - 1);
+  while (stack.length) {
+    const p = stack.pop()!;
+    if (seen[p] || !grey(p)) continue;
+    seen[p] = 1;
+    d[p * 4 + 3] = 0;
+    const x = p % w;
+    if (x > 0) stack.push(p - 1);
+    if (x < w - 1) stack.push(p + 1);
+    if (p >= w) stack.push(p - w);
+    if (p < w * (h - 1)) stack.push(p + w);
+  }
+  // Soften the cut: tape pixels next to background are half see-through.
+  for (let p = 0; p < w * h; p++) {
+    if (seen[p]) continue;
+    const x = p % w;
+    if ((x > 0 && seen[p - 1]) || (x < w - 1 && seen[p + 1]) || (p >= w && seen[p - w]) || (p < w * (h - 1) && seen[p + w])) {
+      d[p * 4 + 3] = 140;
+    }
+  }
+  g.putImageData(data, 0, 0);
+  return canvas;
+}
+
+/** Turned `degrees` clockwise about its middle, on a canvas big enough to hold it. */
+function straightened(art: HTMLCanvasElement, degrees: number): HTMLCanvasElement {
+  const a = (degrees * Math.PI) / 180;
+  const w = Math.ceil(art.width * Math.abs(Math.cos(a)) + art.height * Math.abs(Math.sin(a)));
+  const h = Math.ceil(art.width * Math.abs(Math.sin(a)) + art.height * Math.abs(Math.cos(a)));
+  const { canvas, g } = canvasOf(w, h);
+  g.imageSmoothingQuality = "high";
+  g.translate(w / 2, h / 2);
+  g.rotate(a);
+  g.drawImage(art, -art.width / 2, -art.height / 2);
+  return canvas;
 }
 
 // ---- random scatter (polka dots and other motifs) ----------------------------
@@ -853,10 +935,18 @@ export function tapeDom(id: string, seed = ""): HTMLElement {
 }
 
 /**
+ * Text printed in the film's edge markings, one per corner, in place of the
+ * art's own lettering (FUJI RDPIII, 21, ▷20A, 21). A corner left out keeps
+ * the art's lettering. See filmMarkings in render.ts for what goes there.
+ */
+export type FilmMarkings = Partial<Record<"tl" | "tr" | "bl" | "br", string>>;
+
+/**
  * A frame around its parent (a photo element), drawn just outside it.
  * `caption`: handwritten on a polaroid's bottom border (the memory's date).
+ * `film`: a film frame's edge markings.
  */
-export function frameDom(color: string, style: FrameStyle = "drawn", caption?: string): HTMLElement {
+export function frameDom(color: string, style: FrameStyle = "drawn", caption?: string, film?: FilmMarkings): HTMLElement {
   const holder = node("div", `sb-photo-frame sb-photo-frame--${style}`);
   void frameSlices(style, color).then((f) => {
     const s = f.scale;
@@ -900,6 +990,11 @@ export function frameDom(color: string, style: FrameStyle = "drawn", caption?: s
       holder.appendChild(label);
     }
     for (const deco of f.decorations) {
+      const text = style === "reel" && deco.anchor !== "top" ? film?.[deco.anchor] : undefined;
+      if (text) {
+        holder.appendChild(filmText(text, deco, s));
+        continue;
+      }
       const el = node("div", "sb-photo-frame__deco");
       el.style.backgroundImage = `url("${deco.piece.url}")`;
       el.style.width = `${deco.piece.w * s}px`;
@@ -916,6 +1011,22 @@ export function frameDom(color: string, style: FrameStyle = "drawn", caption?: s
     }
   });
   return holder;
+}
+
+/**
+ * One film marking, where the art's lettering was: the same height, starting
+ * from the same corner (so it grows away from it), in the film's orange.
+ */
+function filmText(text: string, deco: FrameSlices["decorations"][number], s: number): HTMLElement {
+  const el = node("div", "sb-photo-frame__film-text", text);
+  // The lettering's box is its capitals plus 2px padding each way; capitals
+  // are about 0.72em in this font.
+  const cap = Math.max(1, deco.piece.h - 4) * s;
+  Object.assign(el.style, { fontSize: `${cap / 0.72}px`, lineHeight: `${deco.piece.h * s}px`, height: `${deco.piece.h * s}px` });
+  const [v, h] = deco.anchor;
+  if (v === "t") el.style.top = `${deco.y * s}px`; else el.style.bottom = `${-deco.y * s}px`;
+  if (h === "l") el.style.left = `${deco.x * s}px`; else el.style.right = `${-deco.x * s}px`;
+  return el;
 }
 
 /**

@@ -272,6 +272,24 @@ export class MemoryStore {
   }
 
   /** Save where a memory's 30-second snippet starts. */
+  /**
+   * Delete a memory: its folder (note, photos, song) goes to the trash, per
+   * the user's "deleted files" setting. Scrapbook pages that used its photos
+   * then show "photo not found" in their place.
+   */
+  async remove(file: TFile): Promise<void> {
+    const folder = file.parent;
+    // Normally each memory has its own folder, icif/db/<id>/; only trash it whole then.
+    if (folder && folder.path === `${DB}/${file.basename}`) {
+      await this.app.fileManager.trashFile(folder);
+      return;
+    }
+    const memory = await this.read(file);
+    for (const photo of memory.photos) await this.app.fileManager.trashFile(photo);
+    if (memory.song?.file) await this.app.fileManager.trashFile(memory.song.file);
+    await this.app.fileManager.trashFile(file);
+  }
+
   async setSongStart(file: TFile, start: number): Promise<void> {
     await this.app.fileManager.processFrontMatter(file, (fm) => {
       fm[PROP.songStart] = Math.max(0, Math.round(start));

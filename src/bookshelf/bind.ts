@@ -1,7 +1,7 @@
 import { App, Modal, Notice } from "obsidian";
 import { Book, FONTS } from "../scrapbook/model";
 import { append, button, field, node } from "../ui/components";
-import { BOOK_COLORS_DARK, BOOK_COLORS_LIGHT, DARK_TEXT, GOLD_TEXT, textColorFor } from "./layout";
+import { BINDING_COLORS, BOOK_TEXT } from "./layout";
 import { bookCover, bookSpine } from "./book";
 import { applyShelf } from "./art";
 import { DEFAULT_FONT, applyFont, fontPreviewScale } from "../fonts";
@@ -46,8 +46,9 @@ class BindModal extends Modal {
 
     const existing = this.existing;
     const state = existing
-      ? { title: this.title, font: existing.font, color: existing.color, textColor: existing.textColor }
-      : { title: this.title, font: DEFAULT_FONT, color: BOOK_COLORS_DARK[0], textColor: textColorFor(BOOK_COLORS_DARK[0]) };
+      // A book bound in a colour no longer offered switches to the first one when its binding is edited.
+      ? { title: this.title, font: existing.font, color: BINDING_COLORS.includes(existing.color.toUpperCase()) ? existing.color : BINDING_COLORS[0], textColor: BOOK_TEXT }
+      : { title: this.title, font: DEFAULT_FONT, color: BINDING_COLORS[0], textColor: BOOK_TEXT };
 
     const preview = node("div", "ml-bind__preview");
     applyShelf(preview);
@@ -59,7 +60,6 @@ class BindModal extends Modal {
       coverBox.replaceChildren(bookCover(book));
       spineBox.replaceChildren(bookSpine(book));
       for (const s of Array.from(root.querySelectorAll<HTMLElement>("[data-color]"))) s.classList.toggle("is-active", s.dataset.color === state.color);
-      for (const s of Array.from(root.querySelectorAll<HTMLElement>("[data-text]"))) s.classList.toggle("is-active", s.dataset.text === state.textColor);
       for (const s of Array.from(root.querySelectorAll<HTMLElement>("[data-font]"))) s.classList.toggle("is-active", s.dataset.font === state.font);
     };
 
@@ -79,9 +79,9 @@ class BindModal extends Modal {
       fonts.appendChild(option);
     }
 
-    const swatch = (color: string, attr: "color" | "text", onPick: () => void): HTMLElement => {
+    const swatch = (color: string, onPick: () => void): HTMLElement => {
       const s = node("div", "ml-bind__swatch");
-      s.dataset[attr] = color;
+      s.dataset.color = color;
       s.style.background = color;
       s.tabIndex = 0;
       s.appendChild(node("span", "ml-sr-only", color));
@@ -90,14 +90,10 @@ class BindModal extends Modal {
       return s;
     };
     const colors = node("div", "ml-bind__colors");
-    for (const rowColors of [BOOK_COLORS_DARK, BOOK_COLORS_LIGHT]) {
-      const row = node("div", "ml-bind__color-row");
-      // Picking a book colour also picks the text colour that reads best on it.
-      for (const color of rowColors) row.appendChild(swatch(color, "color", () => { state.color = color; state.textColor = textColorFor(color); draw(); }));
-      colors.appendChild(row);
-    }
-    const textColors = node("div", "ml-bind__color-row");
-    for (const color of [GOLD_TEXT, DARK_TEXT]) textColors.appendChild(swatch(color, "text", () => { state.textColor = color; draw(); }));
+    // Text is always gold, so only the colours it reads on are offered.
+    const row = node("div", "ml-bind__color-row");
+    for (const color of BINDING_COLORS) row.appendChild(swatch(color, () => { state.color = color; draw(); }));
+    colors.appendChild(row);
 
     const section = (label: string, content: HTMLElement): HTMLElement => {
       const wrap = node("div", "ml-field");
@@ -106,7 +102,7 @@ class BindModal extends Modal {
     };
 
     const form = node("div", "ml-bind__form");
-    append(form, title.root, section("font", fonts), section("book colour", colors), section("font colour", textColors));
+    append(form, title.root, section("font", fonts), section("book colour", colors));
 
     const finish = (destination: "shelf" | "pile"): void => {
       if (!state.title.trim()) { new Notice("Give the book a title first."); title.input.focus(); return; }

@@ -2,7 +2,7 @@ import { applyFont } from "../fonts";
 import { App, TFile } from "obsidian";
 import { node } from "../ui/components";
 import { CanvasElement, Crop, Page, STAGE_H, STAGE_W, TextElement } from "./model";
-import { frameDom, tapeDom } from "./slices";
+import { FilmMarkings, frameDom, tapeDom } from "./slices";
 import { DB, PROP } from "../store";
 
 /**
@@ -18,6 +18,22 @@ export function memoryDateCaption(app: App, src: string): string | undefined {
   const parts = typeof date === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(date) : null;
   return parts ? `${parts[2]}.${parts[3]}.${parts[1].slice(2)}` : undefined;
 }
+
+/**
+ * What a film frame's edge says, for a photo from a memory: the plugin as
+ * the film stock ("ICIF 400", where the art had "FUJI RDPIII"), the photo's
+ * number within its memory as the frame number (icif000021-3.jpg → 3), and
+ * the arrow pointing at the half-frame before it ("▷2A"), like real film.
+ * Undefined for other photos: those keep the art's own lettering.
+ */
+export function filmMarkings(src: string): FilmMarkings | undefined {
+  const match = new RegExp(`^${DB}/icif\\d{6}/icif\\d{6}-(\\d+)\\.[^/]+$`).exec(src);
+  if (!match) return undefined;
+  const frame = Number(match[1]);
+  return { tl: FILM_STOCK, tr: String(frame), br: String(frame), bl: `▷${frame - 1}A` };
+}
+
+export const FILM_STOCK = "ICIF 400";
 
 /** Resolve a photo element's vault path to something an <img> can load. */
 export function photoUrl(app: App, path: string): string | undefined {
@@ -81,7 +97,8 @@ export function renderElement(app: App, item: CanvasElement): HTMLElement {
     if (item.frame) {
       el.classList.add("has-frame");
       const caption = item.frame.style === "polaroid" ? memoryDateCaption(app, item.src) : undefined;
-      el.appendChild(frameDom(item.frame.color, item.frame.style, caption));
+      const film = item.frame.style === "reel" ? filmMarkings(item.src) : undefined;
+      el.appendChild(frameDom(item.frame.color, item.frame.style, caption, film));
     }
   } else if (item.type === "tape") {
     el.appendChild(tapeDom(item.tape, item.id));

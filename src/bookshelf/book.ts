@@ -2,15 +2,21 @@ import { applyFont } from "../fonts";
 import { Book } from "../scrapbook/model";
 import { node } from "../ui/components";
 import { applyBookArt } from "./art";
+import { BOOK_TEXT } from "./layout";
 
 /**
  * A book's spine (standing on a shelf) and front cover. Text sizes use
  * container units, so both scale with whatever box they're placed in.
  */
 
+/*
+ * Books are always drawn with gold text (BOOK_TEXT), whatever textColor a
+ * book was saved with: books bound before that rule get it too.
+ */
+
 export function applyBookStyle(el: HTMLElement, book: Pick<Book, "font" | "color" | "textColor">): void {
   el.style.setProperty("--book", book.color);
-  el.style.setProperty("--book-text", book.textColor);
+  el.style.setProperty("--book-text", BOOK_TEXT);
   applyFont(el, book.font);
 }
 
@@ -22,7 +28,7 @@ export function applyBookStyle(el: HTMLElement, book: Pick<Book, "font" | "color
 export function bookSpine(book: Pick<Book, "title" | "font" | "color" | "textColor">): HTMLElement {
   const spine = node("div", "bk-spine");
   applyBookStyle(spine, book);
-  applyBookArt(spine, "spine", book.color, book.textColor);
+  applyBookArt(spine, "spine", book.color, BOOK_TEXT);
   spine.append(node("span", "bk-spine__title", book.title));
   return spine;
 }
@@ -35,7 +41,7 @@ export function bookSpine(book: Pick<Book, "title" | "font" | "color" | "textCol
 export function bookCover(book: Pick<Book, "title" | "font" | "color" | "textColor">): HTMLElement {
   const cover = node("div", "bk-cover");
   applyBookStyle(cover, book);
-  applyBookArt(cover, "cover", book.color, book.textColor);
+  applyBookArt(cover, "cover", book.color, BOOK_TEXT);
   const inner = node("div", "bk-cover__inner");
   inner.appendChild(node("span", "bk-cover__title", book.title));
   cover.appendChild(inner);
@@ -46,7 +52,7 @@ export function bookCover(book: Pick<Book, "title" | "font" | "color" | "textCol
 export function backCover(book: Pick<Book, "color" | "textColor" | "font">): HTMLElement {
   const cover = node("div", "bk-cover bk-cover--back");
   applyBookStyle(cover, book);
-  applyBookArt(cover, "back", book.color, book.textColor);
+  applyBookArt(cover, "back", book.color, BOOK_TEXT);
   return cover;
 }
 

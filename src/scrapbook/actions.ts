@@ -10,6 +10,15 @@ import { ScrapbookStore } from "./store";
 
 /** Ask first; resolves true if the user confirms. */
 export function confirmDelete(app: App, title: string, bound: boolean): Promise<boolean> {
+  return confirmDanger(app, {
+    heading: `delete “${title}”?`,
+    text: `Its pages${bound ? " and binding" : ""} go to the trash. The memories and their photos stay.`,
+    confirm: bound ? "delete book" : "delete scrapbook",
+  });
+}
+
+/** A yes/no question for something destructive; the red button says what happens. */
+export function confirmDanger(app: App, ask: { heading: string; text: string; confirm: string }): Promise<boolean> {
   return new Promise((resolve) => {
     let answered = false;
     const modal = new Modal(app);
@@ -18,13 +27,12 @@ export function confirmDelete(app: App, title: string, bound: boolean): Promise<
     root.classList.add("ml-root", "ml-confirm");
     const finish = (yes: boolean): void => { answered = true; resolve(yes); modal.close(); };
     const actions = node("div", "ml-confirm__actions");
-    const remove = button(bound ? "delete book" : "delete scrapbook", "primary", () => finish(true));
+    const remove = button(ask.confirm, "primary", () => finish(true));
     remove.classList.add("ml-button--danger");
     append(actions, button("cancel", "quiet", () => finish(false)), remove);
     append(root,
-      node("h2", "ml-confirm__heading", `delete “${title}”?`),
-      node("p", "ml-confirm__text",
-        `Its pages${bound ? " and binding" : ""} go to the trash. The memories and their photos stay.`),
+      node("h2", "ml-confirm__heading", ask.heading),
+      node("p", "ml-confirm__text", ask.text),
       actions);
     modal.onClose = () => { if (!answered) resolve(false); };
     modal.open();

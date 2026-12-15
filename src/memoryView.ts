@@ -4,6 +4,7 @@ import { append, button, iconButton, node } from "./ui/components";
 import { buildMemoryForm } from "./ui/memoryForm";
 import { SnippetPlayer, muteButton } from "./music/player";
 import { SNIPPET_SECONDS, formatTime } from "./music/songs";
+import { confirmDanger } from "./scrapbook/actions";
 
 /** One memory: its details at the top, a photo gallery below, and an edit mode. */
 export const MEMORY_VIEW = "icif-memory";
@@ -269,6 +270,7 @@ export class MemoryView extends ItemView {
       existingPhotos: memory.photos,
       submitLabel: "save changes",
       onCancel: () => { this.editing = false; void this.render(); },
+      onDelete: () => void this.deleteMemory(memory),
       onSubmit: async (values) => {
         await this.store.update(memory.file, values);
         new Notice("Memory updated ♡");
@@ -281,5 +283,24 @@ export class MemoryView extends ItemView {
     screen.appendChild(shell);
     window.setTimeout(focus, 0);
     return screen;
+  }
+
+  private async deleteMemory(memory: Memory): Promise<void> {
+    const yes = await confirmDanger(this.app, {
+      heading: `delete “${memory.title}”?`,
+      text: "The memory, its photos and its song go to the trash. Scrapbook pages that used its photos will show a gap where they were.",
+      confirm: "delete memory",
+    });
+    if (!yes) return;
+    this.stopSong();
+    try {
+      await this.store.remove(memory.file);
+      new Notice(`Deleted “${memory.title}”.`);
+      this.editing = false;
+      this.goBack(this.leaf);
+    } catch (error) {
+      console.error("in case i forget: couldn't delete memory", error);
+      new Notice("Couldn't delete the memory.");
+    }
   }
 }

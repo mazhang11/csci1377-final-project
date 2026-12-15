@@ -32,6 +32,8 @@ export interface MemoryFormOptions {
   submitLabel: string;
   onSubmit: (values: MemoryFormSubmit) => Promise<void>;
   onCancel?: () => void;
+  /** Edit mode: shows a "delete memory" button (the caller confirms). */
+  onDelete?: () => void;
   /** Clear the form after a successful submit (create mode). */
   resetAfterSubmit?: boolean;
 }
@@ -101,6 +103,11 @@ export function buildMemoryForm(
   const actions = node("div", "ml-create-actions ml-form-full");
   const save = button(options.submitLabel, "primary");
   save.type = "submit";
+  if (options.onDelete) {
+    const remove = button("delete memory", "quiet", options.onDelete);
+    remove.classList.add("ml-create-actions__delete");
+    actions.appendChild(remove);
+  }
   if (options.onCancel) actions.appendChild(button("cancel", "quiet", options.onCancel));
   actions.appendChild(save);
   form.appendChild(actions);

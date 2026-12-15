@@ -159,7 +159,7 @@ export class BookViewer {
 
   private face(index: number): HTMLElement {
     const data = this.entry!.data;
-    const book = data.book ?? { title: data.title, font: DEFAULT_FONT, color: "#528C79", textColor: "#3F380C" };
+    const book = data.book ?? { title: data.title, font: DEFAULT_FONT, color: "#4B7035", textColor: "#BBAF73" };
     if (index < 0) return bookCover(book);
     if (index >= data.pages.length) return backCover(book);
     const page = node("div", "bk-page");

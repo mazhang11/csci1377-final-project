@@ -3,7 +3,7 @@ import { MemoryStore } from "../store";
 import { button, iconButton, node } from "../ui/components";
 import { bindBook } from "../bookshelf/bind";
 import { makeSticker } from "../stickers/maker";
-import { DEFAULT_FRAME_COLOR, DEFAULT_TAPE_HEIGHT, FRAME_STYLES, FrameStyle, TAPES, framePreview, loadedTape, preloadTape, tapeMinWidth } from "./slices";
+import { DEFAULT_FRAME_COLOR, DEFAULT_TAPE_HEIGHT, FRAME_STYLES, FrameStyle, TAPES, framePreview, loadedTape, preloadTape, tapeMinWidth, tapePreview } from "./slices";
 import { BOOK_COLORS_DARK, BOOK_COLORS_LIGHT } from "../bookshelf/layout";
 import { Sticker } from "../stickers/store";
 import { applyFont, fontPreviewScale } from "../fonts";
@@ -20,6 +20,9 @@ import { changeBinding, deleteScrapbook } from "./actions";
 export const SCRAPBOOK_VIEW = "icif-scrapbook";
 
 /** Something dragged from the sidebar onto the page. */
+/** Where the font last picked for a text box is remembered (see lastFont). */
+const LAST_FONT_KEY = "icif-last-text-font";
+
 type SidebarDrag = { kind: "photo"; path: string } | { kind: "text"; text: string } | { kind: "sticker"; sticker: Sticker };
 
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
@@ -1206,11 +1209,20 @@ export class ScrapbookView extends ItemView {
     const cx = at?.x ?? STAGE_W / 2;
     const cy = at?.y ?? STAGE_H / 2;
     const item: TextElement = {
-      id: newId(), type: "text", text, ...DEFAULT_TEXT,
+      id: newId(), type: "text", text, ...DEFAULT_TEXT, fontFamily: this.lastFont(),
       x: cx - w / 2, y: cy - 40, w, h: 80, rotation: 0,
     };
     this.change(() => this.page().elements.push(item));
     this.select(item.id);
+  }
+
+  /**
+   * New text boxes start in the font last picked from the font menu, in any
+   * scrapbook (remembered on this device, in this vault).
+   */
+  private lastFont(): string {
+    const saved: unknown = this.app.loadLocalStorage(LAST_FONT_KEY);
+    return typeof saved === "string" && FONTS.includes(saved) ? saved : DEFAULT_TEXT.fontFamily;
   }
 
   // ---- element and page actions ---------------------------------------------
@@ -1617,7 +1629,7 @@ export class ScrapbookView extends ItemView {
 
   private buildTapeDrawer(panel: HTMLElement): void {
     panel.classList.add("sb-popover--tapes");
-    panel.appendChild(node("span", "ml-field__label", "washi tape"));
+    panel.appendChild(node("span", "ml-field__label", "tape"));
     const grid = node("div", "sb-tapes__grid");
     for (const design of TAPES) {
       const option = node("div", "sb-tape-option");
@@ -1625,6 +1637,8 @@ export class ScrapbookView extends ItemView {
       option.setAttribute("role", "button");
       const img = node("img");
       img.src = design.src;
+      // Some art needs cleaning up first (masking tape's painted background).
+      void tapePreview(design.id).then((url) => { img.src = url; });
       img.alt = "";
       img.draggable = false;
       option.append(img, node("span", "sb-tape-option__name", design.name));
@@ -1801,6 +1815,24 @@ export class ScrapbookView extends ItemView {
     if (item?.type === "photo" && !item.frame) this.change(() => { item.frame = { color: DEFAULT_FRAME_COLOR }; });
   }
 
+  /** Page colour, stickers, washi tape and zoom: the bar when no text box is selected. */
+  private pageTools(group: (...buttons: HTMLElement[]) => void, addText: HTMLElement): void {
+    const background = this.toolButton(["paint-bucket", "palette"], "Page colour", (b) =>
+      this.pickColor(b, this.page().background, (hex) =>
+        this.change(() => { this.page().background = hex; }, "background")));
+    const stickers = this.toolButton(["sticker", "smile-plus", "smile"], "Stickers", (b) =>
+      openPopover(b, (panel) => this.buildStickerDrawer(panel)));
+    const tape = this.toolButton(["circle"], "Washi tape", (b) =>
+      openPopover(b, (panel) => this.buildTapeDrawer(panel)));
+    tape.querySelector("svg")?.replaceWith(tapeRollIcon());
+    group(addText, stickers, tape, background);
+    group(
+      this.toolButton(["zoom-out"], "Zoom out", () => this.setZoom(this.zoom / ZOOM_STEP)),
+      this.toolButton(["zoom-in"], "Zoom in", () => this.setZoom(this.zoom * ZOOM_STEP)),
+      this.toolButton(["scan", "maximize"], "Fit page to window", () => { this.zoom = 1; this.fit(); }),
+    );
+  }
+
   private renderToolbar(): void {
     this.toolbar.replaceChildren();
     if (!this.data) return;
@@ -1817,20 +1849,13 @@ export class ScrapbookView extends ItemView {
     group(undo, redo);
 
     const addText = this.toolButton(["type"], "Add text box", () => this.addText("your text"));
-    const background = this.toolButton(["paint-bucket", "palette"], "Page colour", (b) =>
-      this.pickColor(b, this.page().background, (hex) =>
-        this.change(() => { this.page().background = hex; }, "background")));
-    const stickers = this.toolButton(["sticker", "smile-plus", "smile"], "Stickers", (b) =>
-      openPopover(b, (panel) => this.buildStickerDrawer(panel)));
-    const tape = this.toolButton(["circle"], "Washi tape", (b) =>
-      openPopover(b, (panel) => this.buildTapeDrawer(panel)));
-    tape.querySelector("svg")?.replaceWith(tapeRollIcon());
-    group(addText, stickers, tape, background);
-    group(
-      this.toolButton(["zoom-out"], "Zoom out", () => this.setZoom(this.zoom / ZOOM_STEP)),
-      this.toolButton(["zoom-in"], "Zoom in", () => this.setZoom(this.zoom * ZOOM_STEP)),
-      this.toolButton(["scan", "maximize"], "Fit page to window", () => { this.zoom = 1; this.fit(); }),
-    );
+    // With a text box selected the bar makes room for the text tools: page
+    // colour, stickers, tape and zoom go until it's deselected.
+    if (this.selected()?.type === "text") {
+      group(addText);
+    } else {
+      this.pageTools(group, addText);
+    }
 
     if (!this.selectedIds.length) return;
     const forward = this.toolButton(["arrow-up"], "Bring forward", () => this.restack(1));
@@ -1858,6 +1883,7 @@ export class ScrapbookView extends ItemView {
         option.appendChild(label);
         option.addEventListener("click", () => {
           this.change(() => { item.fontFamily = family; });
+          this.app.saveLocalStorage(LAST_FONT_KEY, family);
           closePopover();
         });
         panel.appendChild(option);

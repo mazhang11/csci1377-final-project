@@ -7,10 +7,12 @@ import { BookshelfStore } from "./store";
 import { BOOK_COLORS, FRAME, SLOTS, Slot } from "./layout";
 import { bookSpine, pileIcon } from "./book";
 import { applyShelf, frameArt, frameKey, frameOpening, withArt } from "./art";
+import { RecordPlayer } from "./records";
 
 /**
  * The bookshelf: two shelves of bound scrapbooks (each on a brown shelf) and a
- * picture frame. When every spot on the last bookshelf is taken a new,
+ * picture frame, with a record player at the left of the bottom shelf
+ * (see records.ts). When every spot on the last bookshelf is taken a new,
  * empty one follows; small arrows at the sides move between them.
  *
  * Placing a book (after binding, from the pile, or "move"): every empty spot
@@ -41,6 +43,7 @@ export class BookshelfScreen {
   private placing?: BoundEntry;
   private version = 0;
   private overlay?: HTMLElement;
+  private recordPlayer: RecordPlayer;
   private onKey = (e: KeyboardEvent): void => {
     if (e.key === "Escape" && this.overlay) { e.stopPropagation(); this.closeOverlay(); }
     else if (e.key === "Escape" && this.placing) { e.stopPropagation(); this.stopPlacing(); }
@@ -65,6 +68,14 @@ export class BookshelfScreen {
     this.banner.hidden = true;
     this.room = node("div", "bk-room");
     append(this.el, header, this.banner, this.room);
+
+    this.recordPlayer = new RecordPlayer({
+      app: ctx.app,
+      store: ctx.store,
+      openOverlay: (className) => this.openOverlay(className),
+      closeOverlay: () => this.closeOverlay(),
+      busy: () => !!this.placing,
+    });
   }
 
   setActive(active: boolean): void {
@@ -72,6 +83,8 @@ export class BookshelfScreen {
     else {
       document.removeEventListener("keydown", this.onKey, true);
       this.closeOverlay();
+      // Leaving the bookshelf stops the record.
+      this.recordPlayer.stop();
     }
   }
 
@@ -93,9 +106,32 @@ export class BookshelfScreen {
     const [entries] = await Promise.all([this.ctx.scrapbooks.list(), this.ctx.shelves.ready()]);
     if (version !== this.version) return;
     this.books = entries.filter(isBound);
+    await this.unshelveLost();
+    if (version !== this.version) return;
     if (this.placing) this.placing = this.books.find((b) => b.file.path === this.placing!.file.path);
     this.shelfIndex = Math.min(this.shelfIndex, this.shelfCount() - 1);
     this.render();
+  }
+
+  /**
+   * Books in spots that no longer exist (the bottom row lost its last few to
+   * the record player) go back to the pile, and are saved there.
+   */
+  private async unshelveLost(): Promise<void> {
+    const lost = this.books.filter((b) => b.data.book.place && b.data.book.place.slot >= SLOTS.length);
+    if (!lost.length) return;
+    for (const entry of lost) {
+      const book = { ...entry.data.book, place: null };
+      entry.data.book = book;
+      try {
+        await this.ctx.scrapbooks.setBook(entry.file, book);
+      } catch (error) {
+        console.error("in case i forget: couldn't unshelve book from a removed spot", error);
+      }
+    }
+    new Notice(lost.length === 1
+      ? `“${lost[0].data.book.title}” was moved to the unsorted pile to make room for the record player.`
+      : `${lost.length} books were moved to the unsorted pile to make room for the record player.`);
   }
 
   // ---- layout ----
@@ -142,6 +178,7 @@ export class BookshelfScreen {
       rows[slot.row].appendChild(entry ? this.bookEl(entry, slot) : this.emptySlot(slot, i));
     });
     rows[0].appendChild(this.frameEl(index));
+    rows[1].appendChild(this.recordPlayer.el);
 
     const arrow = (dir: -1 | 1): HTMLElement => {
       const b = iconButton(dir < 0 ? "chevron-left" : "chevron-right", dir < 0 ? "Previous bookshelf" : "Next bookshelf", () => {
